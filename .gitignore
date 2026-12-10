@@ -1,0 +1,27 @@
+# Local references, inspection photographs and render reports
+/references/
+/第*阶段验收/
+/背面与近景验收/
+/.stage*-qa/
+/.phase*/
+
+# Generated website, local tooling, deployment credentials and overrides
+/dist-web/
+.openai/
+.codex/
+.wrangler/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+node_modules/
+tools/__pycache__/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.log
+.DS_Store
+Thumbs.db

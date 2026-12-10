@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c1d24"><title>CFM56-7B · 发动机工作原理</title><link rel="stylesheet" href="ui-tokens.css"><link rel="stylesheet" href="engine.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23153d3f'/%3E%3Cpath fill='%23e8f2ee' d='M7 8h19l-3 4H5zm3 6h12l-3 4H8zm3 6h6l-3 4h-5z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="flow-labels.css"><link rel="stylesheet" href="lesson-load.css"><script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head><body>
+<header class="app-header"><a class="brand" href="index.html" aria-label="返回 737-800 机体研习室"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand-type"><b>737-800</b><small>机体研习室</small></span></a><div class="engine-header-tools"><button type="button" id="theme-toggle" class="icon-key" aria-label="切换深空主题" title="切换深空主题" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19.3 14.8A8 8 0 0 1 9.2 4.7a8 8 0 1 0 10.1 10.1Z"/></svg></button><a class="back" href="index.html">返回 737-800 整机</a></div></header>
+<main><section class="intro"><div><p class="context">波音 737-800 · 动力装置</p><h1>CFM56-7B <span>气流剖视</span></h1></div><div class="condition"><label for="condition">演示工况</label><select id="condition"><option value="cruise">高空巡航</option><option value="ground">地面静止</option></select><small id="ambient"></small></div></section>
+<div class="workspace"><section class="visual" aria-label="发动机三维剖切演示">
+<div class="scene-head"><div class="legend"><span class="bypass"></span>外涵空气 <span class="core"></span>核心流</div><button id="reset" type="button">复位视角</button></div>
+<div id="stage"><canvas id="model" aria-label="CFM56-7B 四分之一纵剖模型，拖动旋转，滚轮缩放"></canvas><div id="flow-tags" class="flow-labels" role="group" aria-label="气流测站" hidden></div><div id="load" class="lesson-load" role="status" aria-live="polite">
+<div class="load-row"><strong id="load-title">准备三维研习室</strong><span id="load-percent">0%</span></div>
+<div class="load-track" role="progressbar" aria-label="载入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+<small id="load-detail"></small></div>
+<div id="feature-load" role="status" hidden><span></span><div class="feature-track"><i></i></div></div><p class="webgl-unavailable" role="status" hidden>当前浏览器无法创建 WebGL 2 图形环境。仍可在测站表中查看气流速度与温度。</p></div>
+<div class="scene-tools"><button id="running" type="button" aria-pressed="true">暂停流动</button><button id="cut" type="button" aria-pressed="true">1/4 开口</button><button id="labels" type="button" aria-pressed="true">流速标注</button><small>拖动旋转 · 滚轮缩放</small></div>
+<section class="reverse-panel lesson-reverse" aria-label="地面反推"><h3>地面反推</h3><button type="button" id="reverse-toggle" aria-pressed="false">展开反推</button><button type="button" id="reverse-flow" aria-pressed="true">气流轨迹</button><small id="reverse-status" role="status" data-phase="stowed">已收起</small></section>
+</section>
+<aside><div class="read-head"><h2>测站流速</h2><span>教学估算</span></div><div id="routes" aria-label="选择流路"><button data-route="all" aria-pressed="true">全部</button><button data-route="core" aria-pressed="false">内涵</button><button data-route="bypass" aria-pressed="false">外涵</button></div><div class="table-head"><span>截面位置</span><span>km/h</span><span>Mach</span></div><div id="rows"></div></aside></div>
+<section class="reading"><div><p class="context" id="station-line"></p><h2 id="station-name"></h2><p id="station-note"></p></div><div class="meter"><span>局部截面流速</span><p><b id="velocity"></b> <em>km/h</em></p><span id="mach"></span></div><div class="meter"><span>当地静温</span><p><b id="temperature"></b> <em>K</em></p><span id="sonic"></span></div>
+<div class="stepbar"><button id="prev" aria-label="上一测站">上一步</button><button id="tour" aria-pressed="false">逐站演示</button><button id="next" aria-label="下一测站">下一步</button></div></section>
+<p class="software-license"><a href="../dist-web/source.zip" download data-en="AGPL-3.0 · Download source code">AGPL-3.0 · 下载源码</a></p>
+<details id="basis"><summary>速度怎么算？查看工况假设</summary>
+<p>读数取发动机坐标系下的截面代表速度，沿轴向近似，忽略旋流与径向差异。燃烧室出口及其后的介质为燃气。动画放慢了流动与转动，叶尖速度需要另算。</p>
+<p>本演示给各内部测站设定代表马赫数 M 和总温 Tₜ，由静温 T = Tₜ / [1 + (γ − 1) M² / 2]、当地声速 a = √(γRT) 得到流速 V = 3.6 M a，单位 km/h。取 R = 287.05 J/(kg·K)，冷空气 γ = 1.40，高温燃气近似取 1.33。表中估算值按约 10 km/h 显示。内部测站的公开实测速度尚未取得。</p>
+<p>巡航示例的远前方静温取 216.65 K，飞行马赫数为 0.78。地面示例取 288.15 K、无风，发动机以给定的稳定工况运转。选中任一测站，可在下方查该工况的输入。</p><p id="station-input"></p>
+</details></main>
+<script src="lesson-loader.js"></script><script type="module" src="engine-viewer.js"></script></body></html>

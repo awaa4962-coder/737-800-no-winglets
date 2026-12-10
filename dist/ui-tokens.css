@@ -1,0 +1,48 @@
+/* Color and type are shared by the airframe and engine workspaces. */
+.software-license { margin: .8rem 0; font-size: .8rem; }
+.software-license a { color: inherit; text-underline-offset: .18em; }
+:root {
+  color-scheme: light;
+  --page: #eef3f4;
+  --panel: #fbfdfc;
+  --raised: #fff;
+  --recess: #e9eff0;
+  --ink: #132f38;
+  --secondary: #495f68;
+  --muted: #526b73;
+  --line: #cfdbdc;
+  --accent: #075c64;
+  --on-accent: #fff;
+  --active: #d5eeec;
+  --on-active: #114f55;
+  --glass: rgb(250 253 253 / .93);
+  --focus: #087d9b;
+  --shadow: 0 5px 20px rgb(16 45 53 / .13);
+  --radius: 8px;
+  --card: 12px;
+  --pill: 999px;
+  --unit: 4px;
+  --ui-font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --num-font: "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #111d24;
+  --panel: #17262d;
+  --raised: #203239;
+  --recess: #102027;
+  --ink: #eff6f6;
+  --secondary: #c6d7d9;
+  --muted: #a1bdc3;
+  --line: #374d54;
+  --accent: #8de2d6;
+  --on-accent: #092d30;
+  --active: #214849;
+  --on-active: #aff3e5;
+  --glass: rgb(21 37 44 / .95);
+  --focus: #77e2f0;
+  --shadow: 0 6px 24px rgb(0 10 16 / .32);
+}
+::selection { background: var(--accent); color: var(--on-accent) }
+:where(button, select, input, summary, a):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
+:where(button, select) { -webkit-tap-highlight-color: transparent }

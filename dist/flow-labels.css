@@ -1,0 +1,14 @@
+.flow-labels{position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden}
+.flow-labels[hidden],.flow-labels button[hidden]{display:none!important}
+.flow-labels svg{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
+.flow-labels .common{--flow-color:#bddca9}
+.flow-labels .bypass{--flow-color:#69dbe9}
+.flow-labels .core{--flow-color:#ffb369}
+.flow-labels path{fill:none;stroke:var(--flow-color);stroke-width:1.45;filter:drop-shadow(0 1px 1px #102427aa)}
+.flow-labels circle{fill:var(--flow-color);stroke:#243940;stroke-width:1}
+.flow-labels .flow-tag{position:absolute;left:0;top:0;transform-origin:0 0;pointer-events:auto;box-sizing:border-box;width:107px;height:34px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;padding:1px 6px;border:1px solid #77908b;border-left:3px solid var(--flow-color);border-radius:4px;background:#17292eed;color:#f3f7f5;text-align:left;white-space:nowrap;cursor:pointer;box-shadow:0 1px 4px #071d2529;font:12px/1.16 "Segoe UI","Microsoft YaHei",sans-serif}
+.flow-tag strong{font-size:12px;font-weight:650}.flow-tag span{font-size:10.8px;font-weight:500;font-variant-numeric:tabular-nums;color:#d5e5e5}
+.flow-labels .flow-tag[aria-pressed=true],.flow-labels .flow-tag:focus-visible{background:#f7f5e9;color:#142e31;border-color:#50645d;border-left-color:var(--flow-color);outline:1px solid #faf6da}
+.flow-tag[aria-pressed=true] span,.flow-tag:focus-visible span{color:#254447}
+.flow-labels .flow-tag:hover{border-color:var(--flow-color)}
+.section-open .viewer-heading{visibility:hidden}
