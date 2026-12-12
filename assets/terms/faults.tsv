@@ -1,0 +1,6 @@
+pitot-cover	0	34	皮托管套仍遮住探头；该点的总压采集会受影响。	A fitted cover obstructs the pitot probe and interferes with total-pressure sensing.	-18.96	1.68	-18.2524	3.308	0.89906	0	0
+steering-bypass-pin	1	32	前轮转弯旁通销仍在拖行位置，转弯系统构型需要核实。	The steering bypass pin remains in the towing position. Verify the steering configuration.	-16.2191	0.506	-15.6591	1.35383	0.226	1	0.63
+tail-skid	8	32	尾橇指示标为红色；记录擦尾迹象并转交专项评估。	The red tail-skid indication requires a tail-contact assessment.	13.265	-0.75	12.665	2.126	0	0	0
+brake-wear-pin	5	32	训练模型中的指示销已齐平；需按该刹车适用条件核实磨损。	The training brake pin is flush. Verify wear under the conditions specified for the brake.	0.83	-2.87	0.127254	0.469138	-3.024759	1	0.42
+static-wick	4	23	翼尖安装座仍在，但刷体缺失；记录位置并核对构型要求。	The mounting base remains but the wick is missing. Record its location and verify configuration requirements.	5.45	-16.88	5.019	3.903	-16.74	0	0
+fan-cowl	10	71	风扇包皮下缘翘起，可见锁闭状态异常。	The raised lower fan-cowl edge indicates an abnormal latch condition.	-6.55	6.34	-4.79	0.87	4.99	1	0.23

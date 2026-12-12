@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>%%TITLE%%</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e7eef3;color:#162d40;font:15px system-ui,sans-serif}
+#viewport{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none}
+#status{position:fixed;bottom:1rem;left:1rem;padding:.6rem 1rem;background:#fcffffe8;border-radius:.5rem;pointer-events:none}
+#status:empty{display:none}
+#load{position:fixed;inset:0;display:grid;place-content:center;gap:1rem;text-align:center;background:#eaf0f5}
+#load[hidden]{display:none}
+progress{accent-color:#17717f;width:min(72vw,21rem)}
+</style>
+</head>
+<body>
+<canvas id="viewport" aria-label="%%TITLE%%"></canvas>
+<div id="status" role="status"></div>
+<div id="load" role="status"><span id="load-title">正在加载 %%TITLE%%</span><progress id="boot-progress"></progress></div>
+<!--BOOT-->
+</body>
+</html>

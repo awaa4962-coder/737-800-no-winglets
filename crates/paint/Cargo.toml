@@ -1,0 +1,14 @@
+[package]
+name = "paint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+contracts.workspace = true
+gfx.workspace = true
+host.workspace = true

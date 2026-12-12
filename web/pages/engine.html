@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#0c1d24"><title>CFM56-7B · 发动机工作原理</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23153d3f'/%3E%3Cpath fill='%23e8f2ee' d='M7 8h19l-3 4H5zm3 6h12l-3 4H8zm3 6h6l-3 4h-5z'/%3E%3C/svg%3E">
+</head><body>
+<header class="app-header"><a class="brand" href="index.html" aria-label="返回 737-800 机体研习室"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand-type"><b>737-800</b><small>机体研习室</small></span></a><div class="engine-header-tools"><button data-action="50" id="theme-toggle" aria-pressed="false">深空主题</button><a class="back" href="index.html">返回 737-800 整机</a></div></header>
+<main><section class="intro"><div><p class="context">波音 737-800 · 动力装置</p><h1>CFM56-7B <span>气流剖视</span></h1></div><div class="condition"><button id="condition" data-action="62">巡航 / 地面</button><small id="ambient"></small></div></section>
+<div class="workspace"><section class="visual" aria-label="发动机三维剖切演示">
+<div class="scene-head"><div class="legend"><span class="bypass"></span>外涵空气 <span class="core"></span>核心流</div><button id="reset" data-action="1" type="button">复位视角</button></div>
+<div id="stage"><canvas id="model" aria-label="CFM56-7B 四分之一纵剖模型，拖动旋转，滚轮缩放"></canvas><div id="flow-tags" class="flow-labels" role="group" aria-label="气流测站" hidden><svg aria-hidden="true"></svg><button type="button" class="flow-tag common" id="flow-0" data-action="64" data-value="0" hidden><strong></strong><span></span></button><button type="button" class="flow-tag common" id="flow-1" data-action="64" data-value="1" hidden><strong></strong><span></span></button><button type="button" class="flow-tag bypass" id="flow-2" data-action="64" data-value="2" hidden><strong></strong><span></span></button><button type="button" class="flow-tag bypass" id="flow-3" data-action="64" data-value="3" hidden><strong></strong><span></span></button><button type="button" class="flow-tag bypass" id="flow-4" data-action="64" data-value="4" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-5" data-action="64" data-value="5" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-6" data-action="64" data-value="6" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-7" data-action="64" data-value="7" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-8" data-action="64" data-value="8" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-9" data-action="64" data-value="9" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-10" data-action="64" data-value="10" hidden><strong></strong><span></span></button><button type="button" class="flow-tag core" id="flow-11" data-action="64" data-value="11" hidden><strong></strong><span></span></button></div><div id="load" class="lesson-load" role="status" aria-live="polite">
+<div class="load-row"><strong id="load-title">准备三维研习室</strong><span id="load-percent">0%</span></div>
+<div class="load-track" role="progressbar" aria-label="载入进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+<small id="load-detail"></small></div>
+<div id="feature-load" role="status" hidden><span></span><div class="feature-track"><i></i></div></div><p class="webgl-unavailable" role="status" hidden>当前浏览器无法创建 WebGL 2 图形环境。请启用硬件加速，或改用支持 WebGL 2 的浏览器。</p></div>
+<div class="scene-tools"><button id="running" data-action="12">运行 / 暂停</button><button data-action="65" aria-label="剖口转动 90 度">剖口 ↻ 90°</button><button id="cut" data-action="10">1/4 开口</button><button id="plus" data-action="2" aria-label="放大">＋</button><button id="minus" data-action="3" aria-label="缩小">−</button><button id="reflections" data-action="8">反光</button></div>
+<section class="reverse-panel lesson-reverse"><button data-action="13">风扇包皮</button><button id="reverse-toggle" data-action="14">反推装置</button><button id="flow-label" data-action="63">流路</button><button data-action="68" id="labels" aria-pressed="true">测站标注</button></section></section>
+<aside><div class="read-head"><h2>测站流速</h2><span>教学估算</span></div>
+<div id="routes" class="engine-buttons" aria-label="流路筛选"><button data-action="66" data-value="0" data-route="all" aria-pressed="true">全部</button><button data-action="66" data-value="1" data-route="bypass" aria-pressed="false">外涵</button><button data-action="66" data-value="2" data-route="core" aria-pressed="false">内涵</button></div>
+<section class="reading"><h2 id="station-name"></h2><p id="station-note"></p>
+<div class="meters"><span><b id="velocity"></b> km/h</span><span>M <b id="mach"></b></span><span><b id="temperature"></b> K</span><span><b id="sonic"></b> m/s</span></div>
+<div class="visually-hidden" role="status" id="status"></div></section>
+<div class="stepbar"><button data-action="60" id="prev">上一测站</button><button data-action="67" id="tour" aria-pressed="false">逐站演示</button><button id="next" data-action="61">下一测站</button></div>
+
+<details class="station-list"><summary>测站数据</summary><table id="flow-table"><thead><tr><th>测站</th><th>km/h</th><th>Ma</th><th>K</th></tr></thead><tbody id="rows">
+<tr id="reading-0"><td><button class="label" data-action="64" data-value="0">01</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-1"><td><button class="label" data-action="64" data-value="1">02</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-2"><td><button class="label" data-action="64" data-value="2">03</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-3"><td><button class="label" data-action="64" data-value="3">04</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-4"><td><button class="label" data-action="64" data-value="4">05</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-5"><td><button class="label" data-action="64" data-value="5">06</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-6"><td><button class="label" data-action="64" data-value="6">07</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-7"><td><button class="label" data-action="64" data-value="7">08</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-8"><td><button class="label" data-action="64" data-value="8">09</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-9"><td><button class="label" data-action="64" data-value="9">10</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-10"><td><button class="label" data-action="64" data-value="10">11</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+<tr id="reading-11"><td><button class="label" data-action="64" data-value="11">12</button></td><td class="speed"></td><td class="mach"></td><td class="temp"></td></tr>
+</tbody></table></details>
+<p class="software-license"><a href="source.zip" download data-en="AGPL-3.0 · Download source code">AGPL-3.0 · 下载源码</a></p>
+</aside></div>
+<details id="basis"><summary>速度怎么算？查看工况假设</summary>
+<p>读数取发动机坐标系下的截面代表速度，沿轴向近似，忽略旋流与径向差异。燃烧室出口及其后的介质为燃气。动画放慢了流动与转动，叶尖速度需要另算。</p>
+<p>本演示给各内部测站设定代表马赫数 M 和总温 Tₜ，由静温 T = Tₜ / [1 + (γ − 1) M² / 2]、当地声速 a = √(γRT) 得到流速 V = 3.6 M a，单位 km/h。取 R = 287.05 J/(kg·K)，冷空气 γ = 1.40，高温燃气近似取 1.33。表中估算值按约 10 km/h 显示。内部测站的公开实测速度尚未取得。</p>
+<p>巡航示例的远前方静温取 216.65 K，飞行马赫数为 0.78。地面示例取 288.15 K、无风，发动机以给定的稳定工况运转。选中任一测站，可在下方查该工况的输入。</p><p id="station-input"></p>
+</details></main>
+<!--BOOT--></body></html>

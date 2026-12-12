@@ -1,0 +1,30 @@
+<section id="apron-workbench" class="apron-workbench" hidden aria-label="机场停机坪与过站保障">
+<h3>208 机位 · 过站保障</h3>
+<div class="apron-tools"><button type="button" data-action="100" >一键演练</button><button type="button" data-action="102" id="gse-pause">暂停</button><button type="button" data-action="104" >黄昏</button><button type="button" data-action="101" >收回</button><button type="button" data-action="103" >复位</button></div>
+<p id="gse-message" data-apron-message role="status">先掀开地井盖，再打开对应勤务盖板。</p>
+<button type="button" data-action="106" id="gse-cancel" hidden>放下接头</button>
+<details open><summary>地下供给</summary>
+<p>拖动接头到接口，见绿环后松手。也可点「抓取」再点「锁紧」。漫游时按 E 操作，按 R 取消。</p>
+<div class="apron-row"><strong>400 Hz 电源</strong><div><button type="button" data-action="180" aria-label="定位400 Hz 电源">定位</button><button type="button" data-action="110" aria-label="400 Hz 电源井盖">井盖</button><button type="button" data-action="114" aria-label="400 Hz 电源机盖">机盖</button><button type="button" data-action="120" id="gse-line-0" aria-label="400 Hz 电源接头">抓取</button></div></div>
+<div class="apron-row"><strong>PCA 空调</strong><div><button type="button" data-action="181" aria-label="定位PCA 空调">定位</button><button type="button" data-action="111" aria-label="PCA 空调井盖">井盖</button><button type="button" data-action="115" aria-label="PCA 空调机盖">机盖</button><button type="button" data-action="121" id="gse-line-1" aria-label="PCA 空调接头">抓取</button></div></div>
+<div class="apron-row"><strong>饮用水</strong><div><button type="button" data-action="182" aria-label="定位饮用水">定位</button><button type="button" data-action="112" aria-label="饮用水井盖">井盖</button><button type="button" data-action="116" aria-label="饮用水机盖">机盖</button><button type="button" data-action="122" id="gse-line-2" aria-label="饮用水接头">抓取</button></div></div>
+</details>
+<details open><summary>管线加油车</summary>
+<div class="apron-tools"><button type="button" data-action="186" >定位</button><button type="button" data-action="130" >入场 / 撤离</button><button type="button" data-action="133" >升降平台</button></div>
+<div class="apron-row"><strong>静电搭接</strong><div><button type="button" data-action="183" aria-label="定位静电搭接">定位</button><button type="button" data-action="123" id="gse-line-3" aria-label="静电搭接接头">抓取</button></div></div>
+<div class="apron-row"><strong>供油软管</strong><div><button type="button" data-action="184" aria-label="定位供油软管">定位</button><button type="button" data-action="113" aria-label="供油软管井盖">井盖</button><button type="button" data-action="124" id="gse-line-4" aria-label="供油软管接头">抓取</button></div></div>
+<div class="apron-row"><strong>翼下油枪</strong><div><button type="button" data-action="185" aria-label="定位翼下油枪">定位</button><button type="button" data-action="117" aria-label="翼下油枪机盖">机盖</button><button type="button" data-action="125" id="gse-line-5" aria-label="翼下油枪接头">抓取</button></div></div>
+<p>设定油量目标（kg），逐个打开活门。</p>
+<div class="apron-tanks">
+<div><label>MAIN 1<input aria-label="MAIN 1 目标油量" data-action="140" type="number" value="1800" min="0" step="50" max="3900"></label><output id="gse-level-0">0</output><button type="button" data-action="143" aria-label="MAIN 1 活门">活门</button></div>
+<div><label>CENTER<input aria-label="CENTER 目标油量" data-action="141" type="number" value="1500" min="0" step="50" max="13000"></label><output id="gse-level-1">0</output><button type="button" data-action="144" aria-label="CENTER 活门">活门</button></div>
+<div><label>MAIN 2<input aria-label="MAIN 2 目标油量" data-action="142" type="number" value="1800" min="0" step="50" max="3900"></label><output id="gse-level-2">0</output><button type="button" data-action="145" aria-label="MAIN 2 活门">活门</button></div>
+</div>
+<output id="gse-total">总油量 2000 kg</output>
+<div class="apron-tools"><button type="button" data-action="146" id="gse-pump">开始注油</button><button type="button" data-action="105" >油箱透视</button></div>
+</details>
+<details open><summary>旅客与行李</summary>
+<div class="apron-row"><strong>L1 客梯车</strong><div><button type="button" data-action="188" >定位</button><button type="button" data-action="132" >靠接 / 撤离</button></div></div>
+<div class="apron-row"><strong>前货舱传送带</strong><div><button type="button" data-action="187" >定位</button><button type="button" data-action="131" >靠接 / 撤离</button><button type="button" data-action="134" >装货</button><button type="button" data-action="135" >卸货</button></div></div>
+</details>
+</section>

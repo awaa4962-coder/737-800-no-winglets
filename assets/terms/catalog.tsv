@@ -1,0 +1,78 @@
+jack-aft	07	后机身主顶升点 C	Aft fuselage jack point C	aftEntry	将顶升载荷传给加强结构。	Transfers a jack load into reinforced structure.	沿定位标记辨认接触面。	Identify the marked contact surface.
+jack-left	07	左翼主顶升点	Left wing jack point	wingLower	翼下加强位置承受顶升载荷。	The reinforced fitting carries lifting loads.	辨认翼下顶升标记和周围蒙皮。	Identify the marking and surrounding skin.
+jack-right	07	右翼主顶升点	Right wing jack point	wingLower	与左翼顶升点成对布置。	This fitting pairs with the left wing jack point.	观察顶升座、标记和蒙皮状态。	Check the seat, marking and adjacent skin.
+potable-water	38	饮用水勤务面板	Potable Water Service Panel	aftService	连接地面饮用水勤务设备。	Connects the potable water servicing equipment.	辨认加水口、盖板和液体痕迹。	Identify the fill connection, cap and traces of leakage.
+lavatory-service	38	污水勤务面板	Lavatory Service Panel	aftEntry	隔离和保护污水勤务接口。	Protects the waste servicing connections.	辨认排污口、冲洗口及盖板锁扣。	Identify the drain, flush connection and panel latch.
+outflow-valve	21	后排气活门	Aft Outflow Valve	outflow	调节机舱排气以控制舱压。	Regulates cabin outflow for pressurization.	观察阀片、边框及周围异物。	Inspect the flap, frame and surrounding area for debris.
+conditioned-air	21	地面预调空气接口	Preconditioned Air Connection	bellyPanels	供地面调温空气进入飞机。	Admits conditioned air from a ground unit.	辨认接口盖及锁扣。	Locate the access cover and its fasteners.
+external-power	24	外接电源插座	External Power Receptacle	groundPower	连接地面电源。	Connects the aircraft to external power.	观察插座盖是否齐平、周围是否损伤。	Inspect the cover for flush fit and surrounding damage.
+static-wick	23	静电放电刷	Static Discharger (Static Wick)	wingUpper	在后缘释放机体积聚的静电。	Dissipates accumulated static charge at the trailing edge.	对照安装座，辨认缺失或断裂的刷杆。	Compare each mounting base with the adjacent wicks.
+beacon	33	红色防撞信标	Red Anti-Collision Beacon	dorsal	向地面人员和其他航空器发出醒目的红色信号。	Provides a conspicuous red anti-collision signal.	观察灯罩完整性和通电效果。	Inspect the lens and observe the powered indication.
+strobe	33	白色频闪灯	White Strobe Light	wing	产生醒目的白色闪光。	Produces a conspicuous white flash.	检查透镜和包边，观察通电节拍。	Inspect the lens and surround; observe the flash sequence.
+nav-light	33	翼尖航行灯	Wingtip Position Light	wing	左红右绿指示飞机方位。	Red on the left and green on the right indicate orientation.	核对颜色与飞机左右侧的对应。	Match the colour to the aircraft side.
+hydraulic-reservoir	29	液压油箱	Hydraulic Reservoir	baydetail	储存液压油。	Stores hydraulic fluid.	观察箱体、固定箍和接管的渗漏痕迹。	Inspect the tank, straps and fittings for leakage.
+fire-bottle	26	灭火瓶	Fire Extinguisher Bottle	baydetail	储存带压灭火剂。	Stores pressurized extinguishing agent.	辨认瓶体、固定带和接头。	Identify the bottle, mounting band and connections.
+hydraulic-lines	29	轮舱液压管路	Wheel Well Hydraulic Lines	baydetail	把液压油输送至对应组件。	Route hydraulic fluid to components.	观察卡箍、接头、磨擦和渗漏痕迹。	Inspect clamps and unions for chafing or leakage.
+aileron	27	副翼	Aileron	wingUpper	左右差动偏转控制滚转。	Differential movement controls roll.	结合滚转输入观察铰线与后缘。	Apply roll input and observe the hinge and trailing edge.
+spoiler	27	扰流板	Spoiler Panel	wingUpper	升起后降低机翼升力。	Reduces wing lift when raised.	对照地面与飞行扰流板的联动。	Compare ground and flight spoiler movement.
+slat	27	前缘缝翼	Leading Edge Slat	wingLower	沿导轨展开以改变前缘弯度与缝道。	Extends along tracks to change leading-edge camber and slot geometry.	改变襟翼手柄档位，观察翼尖方向的分段。	Change flap setting and observe the outboard segments.
+krueger	27	克鲁格襟翼	Krueger Flap	wingLower	从内翼前缘下方翻出。	Deploys from the underside of the inboard leading edge.	辨认收起和放出时的翻转方向。	Trace the panel as it moves between positions.
+flap	27	后缘襟翼	Trailing Edge Flap	wingLower	后移、下偏以增加机翼弯度。	Travels aft and down to increase wing camber.	对照主襟翼、后襟翼和轨道整流罩。	Compare the main flap, aft flap and track fairing.
+rudder	27	方向舵	Rudder	tailControls	通过偏转产生偏航力矩。	Deflects to produce a yawing moment.	观察铰线和方向舵后缘。	Observe the hinge line and trailing edge.
+stabilizer	27	可调水平安定面	Trimmable Horizontal Stabilizer	tailControls	改变安定面安装角以实现俯仰配平。	Changes stabilizer incidence for pitch trim.	分别改变配平和升降舵输入，对照运动。	Compare trim movement with elevator deflection.
+elevator	27	升降舵	Elevator	tailControls	绕平尾后缘偏转以操纵俯仰。	Deflects about the stabilizer trailing edge for pitch control.	观察左右升降舵是否同步运动。	Observe movement of both elevator surfaces.
+fin-pitot	27	升降舵感觉系统皮托管	Elevator Feel Pitot Probe	tailControls	向升降舵感觉系统提供压力信号。	Provides a pressure input to the elevator feel system.	核对垂尾两侧探管与开口状态。	Locate the probes and openings on both sides of the fin.
+pressure-refuel	28	单点压力加油面板	Pressure Refueling Control Panel	wingLower	集中布置压力加油接头和控制器。	Groups the pressure refueling adapter and controls.	开盖辨认接头、控制电门与盖板锁扣。	Open the panel to locate the adapter, switches and latch.
+brake-wear-pin	32	刹车磨损指示销	Brake Wear Indicator Pin	maingear	指示刹车磨损状态。	Provides a visual indication of brake wear.	对照正常伸出与教学故障的齐平状态；实机按批准程序判定。	Compare projection with the simulated flush condition. Use approved data for an actual wear check.
+brake-accumulator	32	刹车蓄压器勤务组件	Brake Accumulator Servicing Components	baydetail	表与勤务阀提供远置的蓄压器指示与勤务位置。	The gauge and valve provide remote indication and servicing for the brake accumulator.	检查右主轮舱后隔框上的表盘和阀件。	Identify the gauge and valve on the right main wheel well aft bulkhead.
+gear-control	32	起落架控制组件	Landing Gear Control Module	baydetail	参与控制起落架液压回路。	Controls hydraulic flow within the gear system.	辨认管路连接和组件安装位置。	Identify the connections and mounting location.
+downlock-pin	32	起落架地面安全销	Landing Gear Ground Lock Pin	nosegear	在地面限制起落架收起。	Mechanically secures the gear against ground retraction.	辨认销体及红色飘带。	Identify the pin and red streamer.
+steering-bypass-pin	32	前轮转弯旁通销	Nose Gear Steering Bypass Pin	nosegear	配合牵引时的前轮转弯旁通机构。	Secures the steering bypass for towing.	核对销体与飘带，检查场景是否仍装销。	Locate the pin and streamer and assess the scenario.
+tail-skid	32	机尾防擦橇	Tail Skid	aftEntry	在尾部触地时保护后机身。	Protects the aft fuselage during tail contact.	对照正常与故障场景中的指示条。	Compare the indication in normal and fault scenarios.
+wheel-chocks	32	轮挡	Wheel Chocks	nosegear	限制停场飞机机轮滚动。	Limit wheel movement while parked.	核对各机轮前后轮挡位置。	Compare the chock positions at the wheels.
+safety-cones	06	地面警示锥	Safety Cones	quarter	标示停机位周围的注意区域。	Identify areas requiring attention on the stand.	辨认警示锥与翼尖和发动机的相对位置。	Locate the cones relative to the engines and tips.
+pitot-cover	34	皮托管保护套	Pitot Probe Cover	probes	停场时保护探头开口。	Protects the probe opening while parked.	辨认套体和移除飘带。	Identify the cover and removal streamer.
+pitot-probe	34	皮托管	Pitot Probe	probes	向大气数据系统提供总压。	Provides total pressure to the air data system.	目视检查开口、管体和异物。	Visually inspect the opening and body for obstruction or damage.
+aoa-vane	34	迎角传感器叶片	Angle of Attack (AOA) Vane	probes	感受局部气流方向。	Senses the direction of local airflow.	观察叶片与安装基座的外观。	Visually inspect the vane and mounting base.
+static-port	34	主静压孔	Primary Static Port	portsRight	采集外部静压。	Senses ambient static pressure.	观察取压孔和禁漆区是否洁净。	Observe the orifices and paint-free area for contamination.
+pneumatic	36	地面气源接口	Ground Pneumatic Connection	bellyPanels	供地面压缩空气接入。	Provides a connection for an external pneumatic supply.	辨认接口盖、锁扣与周围蒙皮。	Identify the cover, latches and surrounding skin.
+apu-inlet	49	APU 进气活门	APU Air Inlet Door	aftService	控制空气进入辅助动力装置进气道。	Controls airflow into the APU inlet.	观察右后机身进气门边缘、铰线与贴合。	Inspect the right aft inlet door edges, hinge and fit.
+apu-exhaust	49	APU 尾喷口	APU Exhaust Outlet	aftEntry	将辅助动力装置排气引出尾锥。	Directs APU exhaust through the tailcone.	辨认喷口卷边及内壁，从侧后方对照热影响区。	Inspect the outlet rim and liner; identify the exhaust area.
+entry-door	52	客舱登机门	Passenger Entry Door	entry	提供客舱出入口。	Provides access to the cabin.	观察门框、把手与门槛。	Inspect the frame, handle and sill.
+service-door	52	客舱服务门	Cabin Service Door	service	提供客舱勤务出入口。	Provides access for cabin servicing.	观察盖边、封严与把手位置。	Inspect the door edge, seal and handle position.
+cargo-door	52	货舱门	Cargo Door	cargo	封闭下货舱开口。	Closes the lower cargo compartment opening.	观察门边与曲面蒙皮的贴合。	Inspect the fit of the door to the curved fuselage skin.
+overwing-exit	52	翼上应急出口	Overwing Emergency Exit	exits	提供机翼上方的撤离通路。	Provides an escape route onto the wing.	观察门框与外部识别标记。	Locate the frame and exterior markings.
+radome	53	雷达罩	Radome	quarter	覆盖机鼻气象雷达天线。	Covers the weather radar antenna.	观察表面、搭接处和防雷条。	Inspect the surface, joint and diverter strips.
+ice-detector	30	结冰探测器	Ice Detector	probes	探头感知积冰。	The probe detects ice accretion.	辨认前机身上的探头和安装座。	Locate the sensor and its mounting base.
+oxygen-blowout-disc	35	机组氧气超压释放指示片	Crew Oxygen Overboard Discharge Indicator	probes	绿色指示片标出机组氧气系统的过压排放口。	The green disc marks the crew oxygen overboard discharge outlet.	在右前机身找到绿色指示片和氧气标牌。	Locate the green disc and oxygen placard on the forward right fuselage.
+ee-bay-access	52	前电子设备舱口	Electrical and Electronic Equipment Bay Access	nosebay	提供通往电子设备舱的外部通道。	Provides external access to the equipment bay.	沿门框找到手柄和锁扣。	Locate the handle and catches along the door frame.
+ram-air-exhaust	21	冲压空气排气百叶	Ram Air Exhaust Louvers	bellyPanels	将流经空调热交换器的冷却空气排出机外。	Discharges cooling air from the pack heat exchangers.	与前方可动的冲压进气门对照观察。	Compare the louvers with the ram air inlet door ahead.
+fairing-access	53	翼身整流罩检查盖	Wing-to-Body Fairing Access Panels	bellyPanels	提供整流罩内设备的检查通道。	Provides access to equipment inside the fairing.	沿排布检查盖板接缝和扣件。	Trace the panel boundaries and fasteners.
+belly-antennas	34	机腹航电天线	Lower Fuselage Avionics Antennas	ventral	机腹设有应答机、测距和无线电高度表等天线。	Ventral installations include transponder, DME and radio altimeter antennas.	辨认突出的天线与齐平的收发天线板。	Compare blade antennas with flush transmitting and receiving panels.
+crown-antennas	34	机背航电天线	Upper Fuselage Avionics Antennas	dorsal	机背装有通信和导航天线。	The upper fuselage carries communication and navigation antennas.	对照卫星导航天线罩与刀状天线的外形。	Compare the GPS antenna covers with the blade antennas.
+drain-mast	38	加热排液桅杆	Heated Drain Mast	ventral	将排水导离机身，桅杆加热用于防冰。	The heated mast directs drain water clear of the fuselage.	辨认排液口与邻近警示标识。	Locate the discharge opening and nearby markings.
+pressure-relief	21	正压释压活门	Positive Pressure Relief Valve	outflow	用于限制座舱正压差。	Limits positive cabin differential pressure.	对照两个凹入口和相邻的外流活门。	Identify both recessed ports beside the outflow valve.
+apu-oil-cooler	49	APU 滑油冷却器排气口	APU Oil Cooler Exhaust	aftService	将流过滑油冷却器的空气排出尾段。	Discharges air from the APU oil cooler.	从尾部侧面观察格栅和口沿。	Inspect the louvers and rim from the side.
+tailcone-access	53	尾锥检查盖	Tailcone Access Panels	aftService	提供尾锥检查通道。	Provides access to the tailcone.	辨认盖板接缝、铰链与锁扣。	Identify the panel seams, hinges and catches.
+fan-cowl	71	风扇包皮	Fan Cowl Door	inlet	打开后可接近风扇机匣上的附件。	Opens to provide access to fan case accessories.	对照关合、正常支撑和模拟未锁闭状态。	Compare closed, supported-open and simulated unlatched positions.
+fan-case	71	风扇机匣	Fan Case	inlet	包围风扇并承载外部附件。	Surrounds the fan and supports external accessories.	开包皮后辨认机匣与附件。	Identify the case and mounted accessories with the cowls open.
+nacelle-chine	71	短舱内侧导流片	Nacelle Strake (Chine)	inlet	改善短舱附近进入机翼区域的气流。	Influences airflow from the nacelle toward the wing.	核对内侧位置及根部安装。	Check the inboard position and mounting root.
+agb	72	附件齿轮箱	Accessory Gearbox (AGB)	inlet	向发动机附件传递轴功率。	Transmits shaft power to engine accessories.	开包皮辨认齿轮箱与所连附件。	Identify the gearbox and attached accessories.
+idg	24	整体驱动发电机	Integrated Drive Generator (IDG)	inlet	将发动机的机械功转换为电力。	Converts mechanical input into aircraft electrical power.	观察壳体与附件齿轮箱的相对位置。	Inspect the housing location relative to the gearbox.
+oil-tank	79	发动机滑油箱与视油镜	Engine Oil Tank and Sight Glass	inlet	储存回路滑油并提供油量观察位置。	Stores engine oil and provides a quantity indication.	在打开的包皮内寻找油箱和视油镜。	Locate the tank and sight glass inside the open cowl.
+hold-open-strut	71	风扇包皮撑杆	Fan Cowl Hold-Open Strut	inlet	支撑打开的包皮门。	Supports the cowl door in the open position.	观察撑杆两端与门和机匣的连接。	Trace the strut from its door attachment to its support.
+door-l1	52	L1 · 前登机门	Forward entry door	entry	提供客舱出入口。	Provides access to the cabin.	观察门体内收抬升、铰链臂前摆及门槛滑梯挂杆。	Follow the inward unseating, hinge arm and slide girt fittings.
+door-r1	52	R1 · 前服务门	Forward service door	service	提供客舱出入口。	Provides access to the cabin.	观察门体内收抬升、铰链臂前摆及门槛滑梯挂杆。	Follow the inward unseating, hinge arm and slide girt fittings.
+door-l2	52	L2 · 后登机门	Aft entry door	aftEntry	提供客舱出入口。	Provides access to the cabin.	观察门体内收抬升、铰链臂前摆及门槛滑梯挂杆。	Follow the inward unseating, hinge arm and slide girt fittings.
+door-r2	52	R2 · 后服务门	Aft service door	aftService	提供客舱出入口。	Provides access to the cabin.	观察门体内收抬升、铰链臂前摆及门槛滑梯挂杆。	Follow the inward unseating, hinge arm and slide girt fittings.
+exit-lf	52	左翼前应急出口	LH forward overwing exit	exits	提供机翼上方的撤离通路。	Provides an escape route onto the wing.	观察上铰链与门扇两端的气弹簧连接。	Trace the top hinge and the attachments of the gas strut.
+exit-la	52	左翼后应急出口	LH aft overwing exit	exits	提供机翼上方的撤离通路。	Provides an escape route onto the wing.	观察上铰链与门扇两端的气弹簧连接。	Trace the top hinge and the attachments of the gas strut.
+exit-rf	52	右翼前应急出口	RH forward overwing exit	exits	提供机翼上方的撤离通路。	Provides an escape route onto the wing.	观察上铰链与门扇两端的气弹簧连接。	Trace the top hinge and the attachments of the gas strut.
+exit-ra	52	右翼后应急出口	RH aft overwing exit	exits	提供机翼上方的撤离通路。	Provides an escape route onto the wing.	观察上铰链与门扇两端的气弹簧连接。	Trace the top hinge and the attachments of the gas strut.
+cargo-forward	52	前下货舱	Forward cargo door	cargo	封闭下货舱开口。	Closes the lower cargo compartment opening.	沿舱内导轨观察门体向内上方收纳。	Follow the inward travel into the overhead cargo tracks.
+cargo-aft	52	后下货舱	Aft cargo door	aftcargo	封闭下货舱开口。	Closes the lower cargo compartment opening.	沿舱内导轨观察门体向内上方收纳。	Follow the inward travel into the overhead cargo tracks.
+pack-left	21	左侧空调组件	Left PACK	bellyPanels	提供空调组件维护通道。	Provides access to the air conditioning pack.	对照水分离器、空气循环机和换热器的相对位置。	Identify the water separator, air cycle machine and heat exchanger.
+pack-right	21	右侧空调组件	Right PACK	bellyPanels	提供空调组件维护通道。	Provides access to the air conditioning pack.	对照水分离器、空气循环机和换热器的相对位置。	Identify the water separator, air cycle machine and heat exchanger.
+ram-air-left	21	左冲压进气门	Left ram air inlet	bellyPanels	调节流经热交换器的冲压空气。	Controls ram airflow through the pack heat exchanger.	观察进气唇口、活动门与周边整流罩。	Identify the inlet lip, movable door and adjacent fairing.
+ram-air-right	21	右冲压进气门	Right ram air inlet	bellyPanels	调节流经热交换器的冲压空气。	Controls ram airflow through the pack heat exchanger.	观察进气唇口、活动门与周边整流罩。	Identify the inlet lip, movable door and adjacent fairing.
+core-cowl	78	反推 C 型罩	Thrust reverser cowl	reverser	两扇 C 型反推罩绕吊架上方的铰链向外翻起，露出核心机外壁。	The two thrust reverser halves hinge upward at the pylon to expose the engine core.	从短舱侧面观察上铰链、两半流道和开启后露出的核心机。	Inspect the upper hinges, the two duct halves and the exposed core.

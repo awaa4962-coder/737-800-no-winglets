@@ -1,0 +1,33 @@
+reverser	578	753	192	-0.24	0.18	0.97	525	211	78	反推装置	Thrust reverser
+wingUpper	729	815	353	0.65	0.86	0.62	840	436	27	翼上观察	Upper wing
+wingLower	685	800	244	0.42	-0.92	0.61	650	270	27	翼下观察	Wing underside
+tailControls	1375	984	28	1	0.45	0.8	780	365	27	尾舵后视	Tail flight controls
+windshield	13	848	12	-0.78	0.18	0.6	258	63	56	驾驶舱风挡	Flight deck windshields
+flightDeck	19	839	0	1	0.59	0	39.6	57	56	驾驶舱内视	Flight deck interior
+portsLeft	201	826	71	-0.1	0.035	0.995	161	85	34	左侧静压孔	Left static ports
+portsRight	199	826	-71	-0.1	0.035	-0.995	161	85	34	右侧静压孔	Right static ports
+groundPower	34	796	-49	-0.14	-0.17	-0.98	98	38	24	地面电源盖	External power cover
+bellyPanels	580	744	0	0.09	-1	-0.035	203	169	21	机腹勤务口盖	Belly service panels
+outflow	1185	793	-42	0.16	-0.58	-0.8	96	43	21	后排气活门	Aft outflow valve
+nosegear	90	731	0	-0.982	0.18	0.065	164	61	32	前起落架	Nose landing gear
+maingear	699	745	110	0.78	-0.14	0.61	186	125	32	主起落架	Main landing gear
+nosebay	64	775	0	0.16	-1	0.055	72	91	32	前轮舱	Nose wheel well
+mainbay	701	778	32	0.12	-1	-0.07	76	84	32	主轮舱	Main wheel well
+baydetail	705	784	34	0.4	-0.78	0.46	36	48	32	主轮舱内部	Main wheel well fittings
+profile	700	820	0	-0.25929	-0.02479	0.96548	1444.2	596.8	06	整机左侧	Left profile
+quarter	700	820	0	-0.85677	-0.03255	-0.51466	1434.25	608.6	06	整机右前方	Right forward quarter
+wing	459	758.5	-191.5	-0.912	-0.015	-0.411	1723	186	06	右主翼全景	Right wing overview
+root	522	795	-90.6	-0.976	-0.054	-0.211	447	103	33	翼根灯	Wing root light
+inlet	459	758.5	-191.5	-0.852	-0.012	-0.523	739	95	71	发动机进气口	Engine inlet
+entry	130	843	64	-0.24	0.08	0.97	178	96	52	左前登机门	Forward entry door
+service	116	840	-64	-0.14	0.1	-0.98	175	97	52	右前服务门	Forward service door
+rivets	146	816	69	0.27	-0.04	0.96	68	22	53	门框铆钉	Door surround rivets
+cabinWindows	194	846	72	-0.16	0.04	0.99	156	44	56	客舱舷窗	Cabin windows
+exits	608	842	74	0.14	0.24	0.96	173	84	52	翼上出口	Overwing exits
+aftEntry	1166	842	61	-0.13	0.03	0.99	243	103	52	左后登机门	Aft entry door
+aftService	1166	842	-61	-0.13	0.03	-0.99	243	103	52	右后服务门	Aft service door
+cargo	268	778	-55	-0.18	-0.42	-0.89	144	77	52	前货舱门	Forward cargo door
+aftcargo	1032.5	778	-56	0.15	-0.32	-0.94	151	80	52	后货舱门	Aft cargo door
+probes	8	818	-37	-0.37	0.02	-0.93	132	65	34	机头探头	Nose probes
+dorsal	216	904	0	-0.32	0.42	0.85	165	53	23	机背天线	Dorsal antennas
+ventral	380	744	0	-0.34	-0.48	0.81	144	55	23	机腹天线	Ventral antennas

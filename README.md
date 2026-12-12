@@ -8,7 +8,25 @@
 | 独立发动机剖视 | [打开发动机](https://737-800.no-winglets.workers.dev/engine.html) |
 | 部署版本对应源码与构建脚本 | [下载 source.zip](https://737-800.no-winglets.workers.dev/source.zip) |
 
-## 本地运行与构建
+## Rust 与 WebAssembly 候选版
+
+第十七阶段在 `apps/airframe` 和 `apps/engine` 分别生成整机与发动机。Rust 持有几何、相机、交互、动画、教学状态和 WebGL2 渲染队列。浏览器端保留 WebGL2 调用绑定、DOM、输入、图片解码、异步加载和 Worker 消息通道。现有线上入口在完整验收前保持原版。
+
+安装 Rust 稳定工具链、Python 3 和 Node.js。构建细节见 [xtask 使用说明](xtask/README.md)。
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo test --workspace --locked
+cargo test --locked --manifest-path qa/inspection/Cargo.toml
+cargo xtask check-wasm
+cargo xtask build --release --web --offline --source
+cargo xtask audit --artifacts --privacy --licenses --runtime
+python -m http.server 8000 --bind 127.0.0.1 --directory target/candidate/dist-web
+```
+
+在浏览器打开 [整机](http://127.0.0.1:8000/) 或 [发动机](http://127.0.0.1:8000/engine.html)。离线版可直接打开 `target/candidate/` 下的两个 HTML。分发时须提供对应的 `dist-web/source.zip`、许可证和署名。基线复测在原仓库中完成，旧运行时和历史验收材料不打入 Rust 网站。
+
+## 上一版的本地运行与构建
 
 在本目录执行下列命令。使用 Python 3.11 或更新版本、Pillow 及 esbuild 可执行文件。构建器使用 Pillow 检查待发布图片元数据。可执行 `python -m pip install Pillow` 安装该依赖，并将 esbuild 放在 PATH 中，或通过两个构建脚本的 `--esbuild` 参数指定。浏览器需要支持 WebGL 2 和 DecompressionStream。
 

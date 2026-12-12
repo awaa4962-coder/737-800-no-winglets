@@ -1,5 +1,9 @@
 # 第三方软件、资产及权利说明
 
+## Rust 候选版的资源路径
+
+Rust 候选版通过自有 WebGL2 绑定绘制。对应源代码包中的 `assets/hangar/` 与 `assets/liveries/` 沿用下列机库、HDR、标志及涂装的权利说明。轮廓文件与署名见 [彩绘资产说明](assets/liveries/NOTICE.md)。旧版的 Three.js 与 Earcut 许可保留在下文便于核对旧版本。Cargo 工作区只使用本项目本地 crate 和 Rust 标准库。
+
 ## 渲染软件
 
 - **Three.js r180**。本地的 `dist/vendor/three.core.js`、`three.module.js` 与同目录 Three.js 附加模块使用 MIT License，版权归 2010–2025 three.js authors。再分发源码、压缩版或嵌入 HTML 的副本时须保留原版权和许可声明。见 [本地完整 MIT 许可](dist/vendor/THREE-LICENSE.txt) 及 [Three.js 项目](https://github.com/mrdoob/three.js)。

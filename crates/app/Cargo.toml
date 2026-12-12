@@ -1,0 +1,56 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+contracts.workspace = true
+host.workspace = true
+gfx.workspace = true
+geometry.workspace = true
+powerplant.workspace = true
+scene.workspace = true
+mechanisms.workspace=true
+section.workspace=true
+flow.workspace=true
+
+[features]
+aircraft = ["dep:jobs","dep:airframe","dep:paint","dep:gear","dep:apron","dep:training","dep:environment","dep:service","dep:cabin","dep:navigation","dep:ui"]
+
+[dependencies.jobs]
+workspace=true
+optional=true
+[dependencies.service]
+workspace=true
+optional=true
+[dependencies.navigation]
+workspace=true
+optional=true
+[dependencies.ui]
+workspace=true
+optional=true
+[dependencies.cabin]
+workspace=true
+optional=true
+[dependencies.environment]
+workspace=true
+optional=true
+[dependencies.apron]
+workspace=true
+optional=true
+[dependencies.training]
+workspace=true
+optional=true
+[dependencies.gear]
+workspace = true
+optional = true
+
+[dependencies.paint]
+workspace = true
+optional = true
+
+[dependencies.airframe]
+workspace = true
+optional = true

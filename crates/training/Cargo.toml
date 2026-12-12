@@ -1,0 +1,14 @@
+[package]
+name = "training"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+contracts.workspace = true
+host.workspace = true
+navigation.workspace = true

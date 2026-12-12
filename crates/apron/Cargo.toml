@@ -1,0 +1,16 @@
+[package]
+name = "apron"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+contracts.workspace = true
+geometry.workspace = true
+host.workspace = true
+airframe.workspace = true
+service.workspace = true

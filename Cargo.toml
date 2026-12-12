@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*", "xtask"]
+exclude = ["rust/geometry-kernel"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+contracts = { path = "crates/contracts" }
+geometry = { path = "crates/geometry" }
+gfx = { path = "crates/gfx" }
+host = { path = "crates/host" }
+jobs = { path = "crates/jobs" }
+app = { path = "crates/app" }
+scene = { path = "crates/scene" }
+visibility = { path = "crates/visibility" }
+paint = { path = "crates/paint" }
+environment = { path = "crates/environment" }
+airframe = { path = "crates/airframe" }
+gear = { path = "crates/gear" }
+powerplant = { path = "crates/powerplant" }
+cabin = { path = "crates/cabin" }
+service = { path = "crates/service" }
+mechanisms = { path = "crates/mechanisms" }
+section = { path = "crates/section" }
+flow = { path = "crates/flow" }
+apron = { path = "crates/apron" }
+ui = { path = "crates/ui" }
+navigation = { path = "crates/navigation" }
+training = { path = "crates/training" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.release.package.lod]
+opt-level = 3

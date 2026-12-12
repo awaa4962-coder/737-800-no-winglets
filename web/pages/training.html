@@ -1,0 +1,29 @@
+<section class="training-unit"><h3>绕机检查</h3>
+<div class="training-actions">
+<button id="walk-start" type="button" data-action="200">开始 12 站绕机</button>
+<button id="quiz-start" type="button" data-action="201">开始航前排故考核</button>
+</div>
+<div id="lesson-card" hidden aria-live="polite">
+<strong id="lesson-title"></strong><p id="lesson-checks"></p><p id="lesson-limit"></p>
+<progress id="lesson-progress" max="12" value="0"></progress><p id="lesson-score"></p><p id="lesson-feedback"></p>
+</div>
+<div id="lesson-navigation" hidden>
+<button id="walk-prev" data-action="202">上一站</button>
+<button id="walk-check" data-action="204" aria-pressed="false">已查</button>
+<button id="walk-next" data-action="203">下一站</button>
+<button id="walk-stop" data-action="205">结束绕机</button>
+</div>
+<div id="quiz-navigation" hidden><button id="quiz-locate" data-action="206">教员定位</button><button id="training-reset" data-action="205">恢复正常</button></div></section>
+<section class="training-unit"><h3>构型预设</h3><div class="configuration-grid">
+<button data-preset="parked" data-action="91" data-value="1">停场安全</button>
+<button data-preset="powered" data-action="91" data-value="2">航前通电</button>
+<button data-preset="cowl" data-action="91" data-value="3">风扇包皮开盖</button>
+<button data-preset="flaps40" data-action="91" data-value="4">襟翼 40 维护位</button>
+<button data-preset="landing" data-action="91" data-value="5">接地减速</button>
+<button data-preset="normal" data-action="91" data-value="0">恢复正常</button>
+</div></section>
+<section class="training-unit"><h3>工程图层</h3><div class="layer-rows">
+<button data-overlay="hazards" aria-pressed="false" data-action="208" data-value="0">地面危险区</button>
+<button data-overlay="zones" aria-pressed="false" data-action="208" data-value="1">区域 100–800 与站位</button>
+<button data-overlay="service" aria-pressed="false" data-action="208" data-value="2">勤务接口与顶升点</button>
+</div><p id="overlay-note" hidden>区域与气流为教学示意，不可用于实际作业。</p></section>

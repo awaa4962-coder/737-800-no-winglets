@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "inspection17"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[dev-dependencies]
+app = { path = "../../crates/app", features = ["aircraft"] }
+contracts = { path = "../../crates/contracts" }
+airframe = { path = "../../crates/airframe" }
+powerplant = { path = "../../crates/powerplant" }
+gear = { path = "../../crates/gear" }
+service = { path = "../../crates/service" }
+cabin = { path = "../../crates/cabin" }
+
+[profile.test]
+opt-level = 2
