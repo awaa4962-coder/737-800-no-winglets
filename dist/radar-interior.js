@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {freshPanelSlice} from './panel-motion.js';
 import {mergeGeometries} from './vendor/utils/BufferGeometryUtils.js';
 import {pbr} from './pbr-materials.js';
 
@@ -36,16 +37,17 @@ function batch(root) {
     const path=new T.CatmullRomCurve3(points,false,'centripetal');
     add(m,new T.TubeGeometry(path,points.length*4,r,7,false));
   }
-  function finish(){
+  function* finish(){
     for(const [material,list] of buckets){
-      const g=mergeGeometries(list);for(const part of list)part.dispose();
-      const m=new T.Mesh(g,material);root.add(m);
+      const g=list.length===1?list[0]:mergeGeometries(list);
+      if(list.length>1)for(const part of list)part.dispose();
+      const m=new T.Mesh(g,material);root.add(m);yield m;
     }
   }
   return {add,box,shaft,beam,route,finish};
 }
 
-function antennaDrive(f,a,h,brushed,cast,black,chrome){
+function* antennaDrive(f,a,h,brushed,cast,black,chrome){
   // Azimuth bearings support the turntable, and the two ends of the fork
   // share the elevation shaft. Both drives sit behind the radiating face.
   f.box(cast,-2,0,0,3.5,12,14);
@@ -73,43 +75,77 @@ function antennaDrive(f,a,h,brushed,cast,black,chrome){
     for(const v of [-.54,.54])for(const w of [-.92,.92])f.shaft(chrome,V(x-.22,y+v,z+w),V(x-.38,y+v,z+w),.13,.13,6);
   }
   const faceX=a-.44,ry=h*.395,rz=h*.44;
-  f.add(antenna,new T.CylinderGeometry(1,1,.88,64).rotateZ(Math.PI/2).scale(1,ry,rz).translate(a,1.4,0));
+
   f.shaft(cast,V(a+.4,1.4,0),V(a+2.6,1.4,0),3.0,2.1);
   for(let i=0;i<16;i++){
     const t=i*TAU/16,c=Math.cos(t),s=Math.sin(t);
     f.beam(brushed,V(a+1.45,1.4+2.5*s,2.5*c),V(a+.7,1.4+.95*ry*s,.95*rz*c),.48,.24);
   }
+  // Every waveguide slot has the same bevel-free aperture. Stamp its
+  // contiguous vertex/index arrays instead of merging hundreds of BoxGeometry objects.
+  const aperture=new T.BoxGeometry(.035,.12,.87),centres=[];
   for(let row=-11;row<=11;row++){
     const y=ry*row/12,limit=rz*Math.sqrt(1-(row/12)**2)-.9;
     for(let z=(Math.abs(row)%2)*.83-Math.ceil(rz/1.66)*1.66;z<limit;z+=1.66)
-      if(z>=-limit)f.box(slots,faceX-.012,1.4+y,z,.035,.12,.87);
+      if(z>=-limit)centres.push([faceX-.012,1.4+y,z]);
   }
+  const array=new T.BufferGeometry(),base=aperture.attributes;
+  for(const [name,attr] of Object.entries(base)){
+    const source=attr.array,dst=new Float32Array(centres.length*source.length);
+    for(let n=0;n<centres.length;n++){
+      const start=n*source.length;dst.set(source,start);
+      if(name==='position'){
+        const [x,y,z]=centres[n];
+        for(let j=start;j<start+source.length;j+=3){dst[j]+=x;dst[j+1]+=y;dst[j+2]+=z;}
+      }
+    }
+    array.setAttribute(name,new T.BufferAttribute(dst,attr.itemSize));
+    yield;
+  }
+  const src=aperture.index.array,ix=new Uint16Array(src.length*centres.length);
+  for(let n=0;n<centres.length;n++){
+    const first=n*base.position.count,start=n*src.length;
+    for(let j=0;j<src.length;j++)ix[start+j]=first+src[j];
+  }
+  array.setIndex(new T.BufferAttribute(ix,1));f.add(slots,array);aperture.dispose();
   for(const i of [-1,0,1]){
     const u=i*.37;f.route(black,[V(-1,-7,-10+u),V(-4,-8,-11+u),V(-8,-6,-10+u),V(-10,0,-8+u),V(-14,2,-4+u)],.13);
   }
 }
 
-export function populateRadar({frame,inner,radome,edge,hardwareFace,actuator}){
+export function* populateRadar({frame,inner,radome,edge,hardwareFace,actuator}){
   const top=edge.reduce((a,b)=>a.y>b.y?a:b),bottom=edge.reduce((a,b)=>a.y<b.y?a:b);
   const x=top.x,y=(top.y+bottom.y)/2,w=Math.max(...edge.map(p=>p.z)),h=(top.y-bottom.y)/2;
   const fixed=new T.Group();fixed.name='weather-radar-and-pressure-bulkhead';fixed.position.set(x,y,0);frame.add(fixed);
-  const f=batch(fixed),brushed=pbr('brushed'),cast=pbr('cast'),black=pbr('black'),chrome=pbr('chrome');
+  const f=batch(fixed);
   const outline=edge.map(p=>new T.Vector2(p.z,p.y-y));
   const plate=new T.ShapeGeometry(new T.Shape(outline)).rotateY(-Math.PI/2).translate(.42,0,0);
-  f.add(primer,plate);
+  fixed.add(new T.Mesh(plate,primer));
+  const drive=new T.Group();drive.name='weather-radar-antenna-and-two-axis-drive';fixed.add(drive);
+  const face=new T.CylinderGeometry(1,1,.88,64).rotateZ(Math.PI/2).scale(1,h*.395,h*.44).translate(-16,1.4,0);
+  drive.add(new T.Mesh(face,antenna));
+  const liner=hardwareFace(radome,.4);
+  liner.name='radome-glass-fibre-liner';inner.add(liner);
+  yield;
+  const brushed=pbr('brushed'),cast=pbr('cast'),black=pbr('black'),chrome=pbr('chrome');
+  const mechanics=batch(drive);
+  yield* antennaDrive(mechanics,-16,h,brushed,cast,black,chrome);yield* mechanics.finish();
   // Material depth and strips on either side of each web form the visible
   // I-section. Rows end at the curved edge of the actual airframe bulkhead.
   for(const frac of [-.72,-.42,-.12,.18,.48,.72]){
+    yield;
     const z=frac*w,len=h*Math.sqrt(1-frac*frac)*1.76;
     f.box(web,-.13,0,z,.94,len,.38);f.box(primer,-.69,0,z,.27,len,1.28);
     for(let u=-len/2+1;u<len/2-.75;u+=2.1)f.shaft(brushed,V(-.82,u,z),V(-1,u,z),.18,.15,7);
   }
   for(const frac of [-.72,-.43,-.12,.23,.55,.76]){
+    yield;
     const yy=frac*h,len=w*Math.sqrt(1-frac*frac)*1.70;
     f.box(web,-.85,yy,0,.73,.38,len);f.box(primer,-1.24,yy,0,.18,1.08,len);
     for(let z=-len/2+1;z<len/2-.75;z+=2.24)f.shaft(cast,V(-1.35,yy,z),V(-1.49,yy,z),.17,.14,7);
   }
   for(let i=0;i<edge.length;i++){
+    if(i%16===0)yield;
     const p=edge[i].clone().sub(V(x,y,0)),q=edge[(i+1)%edge.length].clone().sub(V(x,y,0));
     p.multiplyScalar(.963);q.multiplyScalar(.963);p.x=q.x=.27;
     f.shaft(web,p,q,.36);if(i%5)continue;
@@ -120,8 +156,7 @@ export function populateRadar({frame,inner,radome,edge,hardwareFace,actuator}){
     f.box(brushed,-.05,c.y,c.z,.7,1.4,1.4);
     f.shaft(black,V(-.45,c.y,c.z),V(-.82,c.y,c.z),.27);
   }
-  const drive=new T.Group();drive.name='weather-radar-antenna-and-two-axis-drive';fixed.add(drive);
-  const mechanics=batch(drive);antennaDrive(mechanics,-16.0,h,brushed,cast,black,chrome);mechanics.finish();
+
   const receiverY=-h*.61;
   f.box(cast,-2.4,receiverY,0,3.8,2.6,10.2);
   for(const side of [-1,1]){
@@ -132,16 +167,17 @@ export function populateRadar({frame,inner,radome,edge,hardwareFace,actuator}){
     f.shaft(black,V(-1.4,-5,zz),V(-2.65,-5,zz),.6);
     f.route(pbr('braid'),[V(-2.6,-5,zz),V(-2.85,-13,zz+side),V(-3.1,receiverY-1,side*8),V(-2.2,receiverY,side*4)],.22);
   }
-  f.finish();
-  const liner=hardwareFace(radome,.4);
+  yield freshPanelSlice;
+  yield* f.finish();
   const composite=basic(0xbdae91,.08,.85);
   const uv=liner.geometry.attributes.uv,pos=liner.geometry.attributes.position;
   for(let i=0;i<pos.count;i++)uv.setXY(i,pos.getX(i)/4,pos.getZ(i)/4);
   const cloth=pbr('canvas');composite.bumpMap=cloth.bumpMap;composite.bumpScale=.032;
-  liner.material=composite;liner.name='radome-glass-fibre-liner';inner.add(liner);
+  liner.material=composite;yield liner;
   const shell=new T.Group();shell.position.set(x,y,0);shell.name='radome-seal-and-hinge-fittings';inner.add(shell);
   const s=batch(shell);
   for(let i=0;i<edge.length;i++){
+    if(i%16===0)yield;
     const a=edge[i].clone().sub(V(x,y,0)).multiplyScalar(.978),b=edge[(i+1)%edge.length].clone().sub(V(x,y,0)).multiplyScalar(.978);
     a.x=b.x=-.4;s.shaft(gasket,a,b,.39);
   }
@@ -154,6 +190,7 @@ export function populateRadar({frame,inner,radome,edge,hardwareFace,actuator}){
     for(const v of [-.62,.62])s.box(cast,end.x,end.y,end.z+v,2.1,1.4,.34);
     s.shaft(brushed,end.clone().add(V(0,0,-.95)),end.clone().add(V(0,0,.95)),.33);
   }
-  s.finish();
+  yield freshPanelSlice;
+  yield* s.finish();
   return [-1,1].map(hand=>actuator(frame,V(x+.42,y-h*.38,hand*w*.78),V(x-11,y+h*.22,hand*w*.71),.52,.33));
 }

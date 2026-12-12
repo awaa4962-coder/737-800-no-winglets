@@ -3,14 +3,18 @@ import {configureMaintenanceLoader,installMaintenanceHardware} from './maintenan
 // Keep stable controller references for the camera, workbench and render loop.
 // When a package arrives, the same controller delegates to its implementation.
 export function lessonFeatures(app){
-  let layer, section, walkFactory, loadTools, loadEngine, toolsReady, language='zh', reverse=false;
+  let layer, section, walkFactory, loadTools, loadEngine, toolsReady, language='zh', reverse=false,sectionRequested=false;
   const pendingTours=[], wantedLayers=new Map();
+  let doorSamples;
   configureMaintenanceLoader(loadMaintenance);
   function prepareMaintenance(){
     const start=performance.now(),timing=app.maintenance.featureTiming??={};
     return toolsReady??=Promise.all([
       import('./maintenance-hardware.js'),import('./maintenance-overlays.js'),import('./walkaround.js'),
-      import('./pbr-materials.js').then(({prepareMaintenanceTextures})=>{timing.importMs=performance.now()-start;return prepareMaintenanceTextures();})
+      import('./pbr-materials.js').then(({prepareMaintenanceTextures})=>{timing.importMs=performance.now()-start;return prepareMaintenanceTextures();}),
+      import('./doorway-hardware.js').then(({makeDoorWarmSamples})=>{
+        doorSamples=makeDoorWarmSamples();
+      })
     ]).then(modules=>{timing.texturesMs=performance.now()-start;return modules;})
       .catch(error=>{toolsReady=null;throw error;});
   }
@@ -24,14 +28,18 @@ export function lessonFeatures(app){
       app.maintenance.featureTiming.completeMs=performance.now()-start;app.invalidate();return hardware;
     })).catch(error=>{loadTools=null;throw error;});
   }
-  function loadSection(){
-    return loadEngine??=window.studyModules.during('engine-core',()=>import('./installed-section.js').then(({mountedSection})=>{
-      section=mountedSection(app.viewport,app.invalidate,()=>{app.renderer.shadowMap.needsUpdate=true;},app.shareMaterials);
+  function sectionModule(){
+    return loadEngine??=import('./installed-section.js').then(({mountedSection})=>{
+      section=mountedSection(app.viewport,app.invalidate,()=>{app.renderer.shadowMap.needsUpdate=true;},app.shareMaterials,app);
       section.setReverse(reverse);return section;
-    })).catch(error=>{loadEngine=null;throw error;});
+    }).catch(error=>{loadEngine=null;throw error;});
   }
+  function loadSection(){return window.studyModules.during('engine-core',sectionModule).then(s=>{sectionRequested=true;return s;});}
+  function prepareSection(){return sectionModule().then(s=>s.prepareWarm(doorSamples));}
   const engineSection={
-    get loaded(){return Boolean(section);},get active(){return section?.active;},
+    get stats(){return section?.stats;},get warmStats(){return section?.warmStats;},
+    beforePresent(foreground){section?.beforePresent(foreground);},afterPresent(){section?.afterPresent?.();},
+    get loaded(){return sectionRequested;},get active(){return section?.active;},
     get route(){return section?.route??'all';},get playing(){return Boolean(section?.playing);},
     get bypassOnly(){return Boolean(section?.bypassOnly);},open(...args){return section.open(...args);},
     close(){section?.close();},syncFinish(){section?.syncFinish();},setReverse(on){reverse=on;section?.setReverse(on);},
@@ -58,5 +66,5 @@ export function lessonFeatures(app){
     }
     return tour;
   }
-  return {loadMaintenance,prepareMaintenance,loadSection,engineSection,overlays,createTour};
+  return {loadMaintenance,prepareMaintenance,loadSection,prepareSection,engineSection,overlays,createTour};
 }

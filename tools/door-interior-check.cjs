@@ -53,10 +53,23 @@ module.exports=async function doorInteriorCheck(app){
   }
   check(initialInteriors===0,'Unexpected passenger/cargo interior before first opening');
   let independentBuilds=0,hiddenOnClose=0,reusedOnReopen=0;
+  const progressive=[];
   for(const id of ids){
     const e=panels.get(id);
     check(e&&e.value===0,'Door was already open: '+id);
+    if(id==='door-l1'||id==='cargo-forward'){
+      await panels.set(id,1,false);
+      check(!e.detailReady,'Detailed geometry blocked the beginning of the motion: '+id);
+      panels.advance(1/60,false);panels.advance(1/60,false);
+      check(e.value>0&&e.value<.1,'First mechanical pose missing: '+id);
+      const essential=root.getObjectByName(id==='cargo-forward'?'cargo-first-opening-liner':'continuous-cabin-floor-and-aisle');
+      check(essential,'No opening liner during initial separation: '+id);
+      await panels.set(id,0,true);
+      check(e.value===0,'Stale progressive command undid immediate reversal: '+id);
+      progressive.push({id,essential:essential.name,reversed:true});
+    }
     await panels.set(id,1,true);root.updateWorldMatrix(true,true);
+    check(e.detailReady,'Precise pose returned without all interior geometry: '+id);
     const moving=e.leaf.getObjectByName('door-inner-fittings');
     const jamb=e.fixedInterferenceMeshes().find(m=>m.name==='doorway-frame');
     check(countInteriors()===++independentBuilds&&moving?.parent.visible&&jamb?.parent.visible,'Wrong lazy ownership: '+id);
@@ -110,5 +123,5 @@ module.exports=async function doorInteriorCheck(app){
   check(cabin[0].parent===root.getObjectByName('forward-cabin-cross-section')&&cabin[0].parent.visible,
     'Closing the wing exit removed the continuous cabin from the open forward vestibule');
   await panels.set('door-l1',0,true);check(!cabin[0].parent.visible,'Cross-zone close left cabin visible');
-  return {initialInteriors,independentBuilds,hiddenOnClose,reusedOnReopen,windows,aisleSightlines,aftCrownOcclusion,sharedRoomVisibility:true,crossZoneHandoff:true};
+  return {initialInteriors,progressive,independentBuilds,hiddenOnClose,reusedOnReopen,windows,aisleSightlines,aftCrownOcclusion,sharedRoomVisibility:true,crossZoneHandoff:true};
 };

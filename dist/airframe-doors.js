@@ -2,6 +2,7 @@ import * as T from 'three';
 import {doorsForSide} from './exterior.js';
 import {fitting,reverseFaces} from './model-geometry.js';
 import {glazeDoor} from './door-window.js';
+import {panelWork} from './panel-motion.js';
 import {prepareServiceHardware} from './maintenance-props.js';
 
 const V=(x,y,z)=>new T.Vector3(x,y,z);
@@ -87,25 +88,32 @@ function cargoMotion(p,side,turn){
   return {angle:side*turn*blend(p,.07,.97),dy:2.7*Math.sin(retract*Math.PI/2),
     dz:-side*(3*blend(p,0,.17)+24*retract)};
 }
-function doorInternals(d,onSide,skin,interior,fixed,outline,hinge,cargoTurn,{passengerDoorHardware,cargoHold}){
+function revealLine(d,onSide,outline,amount,depth){
+  const {x,y,w,h,side,type}=d;
+  return outline.map(p=>{
+    const dx=(p.x-x)*(1+2*amount/w);
+    const dy=h/2+(p.y-y-h/2)*(1+2*amount/h)+(type==='entry'?1.7*(p.y-y)/h:0);
+    const v=onSide(x+dx,y+dy,side);v.z-=depth*side;
+    return v;
+  });
+}
+function* doorInternals(d,onSide,skin,interior,fixed,outline,hinge,cargoTurn,{passengerDoorHardware,cargoHold}){
   const {x,y,h,w,side,type}=d;
   const at=(dx,dy,depth)=>{const v=onSide(x+dx,y+dy,side);v.z-=depth*side;return v;};
   const door=fitting(interior,'door-inner-fittings'),jamb=fitting(fixed,'doorway-frame');
-  const jambLine=(amount,depth)=>outline.map(p=>at((p.x-x)*(1+2*amount/w),
-    h/2+(p.y-y-h/2)*(1+2*amount/h)+(type==='entry'?1.7*(p.y-y)/h:0),depth));
-  rimBand(jamb,jambLine(.34,.13),jambLine(1.18,2.4),aluminium);
+  const jambLine=(amount,depth)=>revealLine(d,onSide,outline,amount,depth);
   const rods=[];
   if(type==='cargo'){
     rimBand(door,jambLine(-.65,.29),jambLine(-.80,1.35),rubber);
-    interior.add(hardwareFace(skin,1.35));
+
     const axle=V(1,0,0);
     function posePoint(point,p){
       const {angle,dy,dz}=cargoMotion(p,side,cargoTurn);
       return point.clone().sub(hinge).applyAxisAngle(axle,angle).add(hinge).add(V(0,dy,dz));
     }
-    rods.push(...cargoHold(d,onSide,at,fixed,door,hinge,posePoint));
+    rods.push(...(yield* cargoHold(d,onSide,at,fixed,door,hinge,posePoint)));
   }else{
-    passengerDoorHardware(d,onSide,interior,fixed,outline,door,jamb,at);
+    yield* passengerDoorHardware(d,onSide,interior,fixed,outline,door,jamb,at);
     const depth=type==='entry'?6.1:2.1,a=-w/2,b=w/2;
     jamb.skin([[at(a,0,1.6),at(b,0,1.6)],[at(a,0,depth),at(b,0,depth)]],aluminium);
     for(const z of [2.1,2.9,3.7,4.5].filter(z=>z<depth))jamb.pin(at(a+.5,.08,z),at(b-.5,.08,z),.064,.064,steel);
@@ -118,7 +126,31 @@ function doorInternals(d,onSide,skin,interior,fixed,outline,hinge,cargoTurn,{pas
       }
     }
   }
-  door.build();jamb.build();return rods;
+  yield door.build();if(type!=='cargo')yield jamb.build();return rods;
+}
+
+// Closed ends, ceiling, floor and the opposite wall already occlude the
+// hold when its plug unseats. Detailed grilles, webbing and tiedowns arrive
+// a few at a time, then take over the same footprint.
+function cargoFirstLiner(d,onSide,frame){
+  const {x,y,w,h,side}=d,front=x<610,start=x-(front?83:90),end=x+(front?120:86);
+  const low=y-.94,top=y+h+9.2;
+  const at=(xx,yy,s)=>{
+    const rise=front?0:.198*Math.max(0,xx-(x+w*.5-3));
+    const p=onSide(xx,yy+rise*(top-yy)/(top-low),s);p.z-=s*1.78;return p;
+  };
+  const f=fitting(frame,'cargo-first-opening-liner');
+  for(const sign of [-1,1]){
+    const spans=sign===side?[[start,x-w/2-3],[x+w/2+3,end]]:[[start,end]];
+    for(const [a,b] of spans)f.skin([a,(a+b)/2,b].map(xx=>
+      Array.from({length:6},(_,i)=>at(xx,T.MathUtils.lerp(low,top,i/5),sign))),0xd7d5c8);
+  }
+  const stations=[start,x,end];
+  for(const yy of [low,top])f.skin(stations.map(xx=>[at(xx,yy,-1),at(xx,yy,1)]),yy===low?0xa8a99f:0xdfded2);
+  for(const xx of [start,end])f.skin(Array.from({length:6},(_,i)=>{
+    const yy=T.MathUtils.lerp(low,top,i/5);return [at(xx,yy,-1),at(xx,yy,1)];
+  }),0xcecec0);
+  return f.build();
 }
 
 export function buildDoors(group,defs,skins,surrounding,onSide,bodyUV,register){
@@ -153,22 +185,40 @@ export function buildDoors(group,defs,skins,surrounding,onSide,bodyUV,register){
     // measured chord inclination, not a nominal 90-degree hatch swing.
     const cargoTurn=type==='cargo'?Math.atan2(h,Math.abs(hinge.z-onSide(x,y,side).z)):0;
     const inner=new T.Group(),frame=new T.Group();inner.visible=frame.visible=false;
-    leaf.add(inner);group.add(frame);let rods;
+    leaf.add(inner);group.add(frame);let rods,leafDetails;
+    inner.userData.batchScope=frame.userData.batchScope=id;
     const zone=type==='cargo'?null:type==='exit'?'overwing':x<610?'forward':'aft';
     if(zone&&!sections.has(zone))sections.set(zone,{room:null,active:new Set()});
     const section=sections.get(zone);
-    const ensureLeaf=hardware=>{
-      if(!rods){
-        rods=doorInternals(d,onSide,skin,inner,frame,edge,hinge,cargoTurn,hardware);
-        for(const move of rods)move(leaf.matrix);
+    const ensure=(instant,emit)=>prepareServiceHardware(hardware=>{
+      const branches=[inner,frame];
+      if(section&&!section.room){
+        const built=hardware.cabinSection(group,zone,surrounding,onSide,defs,leaves,instant,emit);
+        section.room=built.room;section.complete=built.complete;branches.push(built.room);
       }
-      return [inner,frame];
-    };
-    const ensure=()=>prepareServiceHardware(hardware=>{
-      if(!section)return ensureLeaf(hardware);
-      const newRoom=!section.room;
-      section.room??=hardware.cabinSection(group,zone,surrounding,onSide,defs,leaves);
-      return newRoom?[section.room,...ensureLeaf(hardware)]:ensureLeaf(hardware);
+      if(!leafDetails){
+        const lip=fitting(frame,type==='cargo'?'doorway-frame':'doorway-first-reveal');
+        rimBand(lip,revealLine(d,onSide,edge,.34,.13),revealLine(d,onSide,edge,1.18,2.4),aluminium);lip.build();
+        const backing=hardwareFace(skin,type==='cargo'?1.35:1.55);
+        backing.userData.transientLiner=type!=='cargo';inner.add(backing);
+        const hold=type==='cargo'?cargoFirstLiner(d,onSide,frame):null;
+        if(hold)hold.userData.transientLiner=true;
+        const registered=new Set(frame.children);
+        function* detail(){
+          rods=yield* doorInternals(d,onSide,skin,inner,frame,edge,hinge,cargoTurn,hardware);
+          if(type!=='cargo'){backing.visible=false;inner.remove(backing);backing.geometry.dispose();}
+          if(hold){hold.visible=false;frame.remove(hold);hold.geometry.dispose();}
+          for(const move of rods)move(leaf.matrix);
+          // Publish only late links, drums and clevises. The frame and every
+          // streamed fitting have already been registered with renderer/picker.
+          for(const child of frame.children)if(!registered.has(child))yield child;
+        }
+        leafDetails=panelWork(detail(),instant,branch=>{
+          if(branch.parent===frame)registered.add(branch);
+          emit?.(branch);
+        });
+      }
+      return {branches,complete:Promise.all([section?.complete,leafDetails])};
     });
     function pose(p){
       let dx=0,dy=0,dz=0,angle=0;
@@ -185,13 +235,11 @@ export function buildDoors(group,defs,skins,surrounding,onSide,bodyUV,register){
       leaf.updateMatrix();
       if(section){
         if(p>0)section.active.add(id);else section.active.delete(id);
-        if(section.active.size&&!section.room)ensure();
         if(section.room)section.room.visible=section.active.size>0;
         const closedFace=section.room?.getObjectByName(id+'-closed-cabin-face');
         if(closedFace)closedFace.visible=p===0;
       }
       inner.visible=frame.visible=p>0;
-      if(p>0&&!rods)ensure();
       if(rods)for(const move of rods)move(leaf.matrix);
     }
     const code=id.split('-')[1].toUpperCase();
@@ -203,6 +251,8 @@ export function buildDoors(group,defs,skins,surrounding,onSide,bodyUV,register){
       frame:group,frameOutline:edge,surrounding,pose,ensure,
       fixedInterferenceMeshes:()=>[...frame.children.filter(part=>!part.userData.dynamicTransform),
         ...(section?.room?.children||[]).filter(part=>!part.name.endsWith('-closed-cabin-face'))],
+      shadowTravel:p=>type==='entry'?2.6*blend(p,0,.12)+w*rad(170)*blend(p,.25,1):
+        type==='exit'?h*rad(104)*p:h*cargoTurn*blend(p,.07,.97)+27*blend(p,0,1)+3*blend(p,0,.17),
       large:true,duration:type==='entry'?1.55:1.2});
   }
   seals.build().userData.decal=true;
@@ -212,15 +262,28 @@ export function buildDoors(group,defs,skins,surrounding,onSide,bodyUV,register){
 export function buildRadome(group,radome,strips,edge,register,surrounding){
   const leaf=new T.Group();leaf.name='radome-hinge';leaf.userData.dynamicTransform=true;leaf.userData.inspectId='radome';
   group.add(leaf);leaf.add(radome,strips);
-  const frame=new T.Group(),inner=new T.Group();frame.visible=inner.visible=false;group.add(frame);leaf.add(inner);
+  const frame=new T.Group(),inner=new T.Group();frame.visible=inner.visible=false;
+  frame.userData.batchScope=inner.userData.batchScope='panel:radome';
   const top=edge.reduce((a,b)=>a.y>b.y?a:b);
-  let rods,loading;
-  function ensure(){
-    if(rods)return [frame,inner];
-    return loading??=import('./radar-interior.js').then(({populateRadar})=>{
-      rods=populateRadar({frame,inner,radome,edge,hardwareFace,actuator});
-      return [frame,inner];
-    }).finally(()=>{loading=null;});
+  const height=top.y-Math.min(...edge.map(q=>q.y));
+  let rods,staged,mounted=false,report;
+  function prime(instant=false){
+    return staged??=import('./radar-interior.js').then(({populateRadar})=>{
+      const parts=populateRadar({frame,inner,radome,edge,hardwareFace,actuator});
+      // The aperture has real pressure bulkhead, antenna face and liner
+      // available before its hinge begins moving. Intent-only work stays detached.
+      parts.next();
+      const complete=panelWork(parts,instant,node=>{if(mounted)report?.(node);}).then(movers=>{
+        rods=movers;for(const move of rods)move(leaf.matrix);
+        if(mounted)report?.(frame);
+      });
+      return {complete};
+    }).catch(error=>{staged=null;throw error;});
+  }
+  async function ensure(instant,emit){
+    const {complete}=await prime(instant);
+    report=emit;mounted=true;group.add(frame);leaf.add(inner);
+    return {branches:[frame,inner],complete};
   }
   function pose(p){
     leaf.rotation.z=-rad(102)*p;
@@ -229,7 +292,8 @@ export function buildRadome(group,radome,strips,edge,register,surrounding){
     if(p>0&&rods)for(const move of rods)move(leaf.matrix);
   }
   register({id:'radome',region:'nose',label:'雷达罩',en:'Radome',ata:'53-52',leaf,skin:radome,outline:edge,
-    frame:group,frameOutline:edge,surrounding,ensure,pose,
+    frame:group,frameOutline:edge,surrounding,ensure,pose,intent:()=>prime(),
+    shadowTravel:p=>rad(102)*p*height,
     fixedInterferenceMeshes:()=>[frame.getObjectByName('weather-radar-and-pressure-bulkhead')].filter(Boolean),
     large:true,duration:1.3});
 }

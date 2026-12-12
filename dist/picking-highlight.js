@@ -120,59 +120,114 @@ export function createPartPicker(root){
   function previewPanel(entry){preview=entry||null;drawBorder();}
   const groups=new Map(),registered=new WeakMap(),selected=new Map(),hits=[],candidates=[];
   const metrics={lastPickMs:0,candidates:0,triangleTests:0,winner:null};
-  let dirty=true;
+  const dirtyGroups=new Set();
+  const prepared=new WeakMap(),direct=new Set();
+  let allDirty=true;
+  function makeEntry(obj,bucket){
+    const g=obj.geometry,shape=obj.isInstancedMesh?obj:g;
+    if(!shape.boundingBox)shape.computeBoundingBox();
+    if(!shape.boundingSphere)shape.computeBoundingSphere();
+    const entry={obj,shape,bucket,box:shape.boundingBox.clone().applyMatrix4(obj.matrixWorld),
+      tree:obj.isInstancedMesh?null:triangleTree(g),instances:obj.isInstancedMesh?instanceTree(obj):null,
+      matrix:obj.matrixWorld.clone(),version:obj.instanceMatrix?.version};
+    if(entry.tree)jobs.push(entry.tree.ready);
+    return entry;
+  }
+  // A movable assembly keeps its own local acceleration structures when
+  // detached or moved to the opposite engine. Detached buckets are never
+  // traversed by a pick or included in any active world-space bounds.
+  function prepareBranch(branch){
+    let b=prepared.get(branch);if(b)return b.ready;
+    b={owner:branch,box:new T.Box3(),meshes:[],active:false,complete:false};prepared.set(branch,b);
+    b.ready=new Promise(resolve=>{
+      const stack=[branch];
+      function slice(){
+        const end=performance.now()+4;
+        do{
+          const obj=stack.pop();
+          if(!obj){
+            b.complete=true;
+            if(b.active){direct.delete(branch);groups.set(branch,b);dirtyGroups.add(b);}
+            resolve();return;
+          }
+          for(const child of obj.children)stack.push(child);
+          if(obj.isMesh&&obj.geometry?.attributes.position&&!obj.userData.renderBatch&&!obj.userData.transientLiner){
+            const entry=makeEntry(obj,b);
+            // This box is initially local; refresh() performs the first world
+            // projection once the bucket is attached at its actual mount.
+            b.meshes.push(entry);
+          }
+        }while(performance.now()<end);
+        setTimeout(slice,0);
+      }
+      setTimeout(slice,0);
+    });
+    return b.ready;
+  }
+  function attachBranch(branch){
+    prepareBranch(branch);
+    const b=prepared.get(branch);b.active=true;
+    if(b.complete){groups.set(branch,b);dirtyGroups.add(b);}
+    else direct.add(branch);
+  }
+  function detachBranch(branch){
+    const b=prepared.get(branch);if(!b)return;
+    b.active=false;groups.delete(branch);dirtyGroups.delete(b);direct.delete(branch);
+  }
   function register(branch){
     branch.updateWorldMatrix(true,true);
     branch.traverse(obj=>{
-      if(!obj.isMesh||obj.userData.renderBatch)return;
+      if(!obj.isMesh||obj.userData.renderBatch||obj.userData.transientLiner)return;
       let owner=obj;
       while(owner.parent&&owner.parent!==root)owner=owner.parent;
       const previous=registered.get(obj);
       if(previous?.bucket.owner===owner)return;
       if(!groups.has(owner))groups.set(owner,{owner,box:new T.Box3(),meshes:[]});
-      const bucket=groups.get(owner);
+      const bucket=groups.get(owner);dirtyGroups.add(bucket);
       if(previous){
         // The installed cutaway moves between the two engine mounts.
+        dirtyGroups.add(previous.bucket);
         const prior=previous.bucket.meshes;
         prior.splice(prior.indexOf(previous),1);
         previous.bucket=bucket;bucket.meshes.push(previous);return;
       }
       const geometry=obj.geometry;
       if(!geometry?.attributes.position)return;
-      const shape=obj.isInstancedMesh?obj:geometry;
-      if(!shape.boundingBox)shape.computeBoundingBox();
-      if(!shape.boundingSphere)shape.computeBoundingSphere();
-      const entry={obj,shape,bucket,box:shape.boundingBox.clone().applyMatrix4(obj.matrixWorld),
-        tree:obj.isInstancedMesh?null:triangleTree(geometry),instances:obj.isInstancedMesh?instanceTree(obj):null,
-        version:obj.instanceMatrix?.version};
-      if(entry.tree)jobs.push(entry.tree.ready);
+      const entry=makeEntry(obj,bucket);
       registered.set(obj,entry);bucket.meshes.push(entry);
       bucket.box.union(entry.box);
     });
-    dirty=true;
   }
-  function boundsChanged(){dirty=true;}
+  function boundsChanged(branch){
+    if(!branch){allDirty=true;return;}
+    let owner=branch;while(owner.parent&&owner.parent!==root)owner=owner.parent;
+    const bucket=groups.get(owner);if(bucket)dirtyGroups.add(bucket);
+  }
   function refresh(){
     // The scene already updates world transforms before rendering. The explicit
     // update here also supports a click immediately following a preset change.
-    root.updateWorldMatrix(true,true);
-    for(const bucket of groups.values()){
+    for(const bucket of allDirty?groups.values():dirtyGroups){
+      bucket.owner.updateWorldMatrix(true,true);
       bucket.box.makeEmpty();
       for(const entry of bucket.meshes){
-        if(entry.obj.isInstancedMesh&&entry.obj.instanceMatrix.version!==entry.version){
+        const instancesChanged=entry.obj.isInstancedMesh&&entry.obj.instanceMatrix.version!==entry.version;
+        if(instancesChanged){
           entry.version=entry.obj.instanceMatrix.version;
           entry.instances=instanceTree(entry.obj);entry.shape.computeBoundingBox();
         }
-        entry.box.copy(entry.shape.boundingBox).applyMatrix4(entry.obj.matrixWorld);
+        if(instancesChanged||!entry.matrix.equals(entry.obj.matrixWorld)){
+          entry.matrix.copy(entry.obj.matrixWorld);
+          entry.box.copy(entry.shape.boundingBox).applyMatrix4(entry.matrix);
+        }
         bucket.box.union(entry.box);
       }
     }
-    dirty=false;
+    allDirty=false;dirtyGroups.clear();
   }
   function intersect(raycaster,firstHit=false){
     const start=performance.now(),originalFar=raycaster.far;
     candidates.length=0;let tested=0;
-    if(dirty)refresh();
+    if(allDirty||dirtyGroups.size)refresh();
     for(const bucket of groups.values()){
       if(!bucket.owner.visible||!raycaster.ray.intersectsBox(bucket.box))continue;
       for(const entry of bucket.meshes){
@@ -194,6 +249,15 @@ export function createPartPicker(root){
       }
     }
     try{
+      // A click can beat the idle job. Use real geometry immediately and
+      // switch to its index only when every leaf is available.
+      for(const branch of direct){
+        if(!within(branch,root))continue;
+        branch.updateWorldMatrix(true,true);branch.traverseVisible(obj=>{
+          if(obj.isMesh&&obj.material?.visible!==false&&!obj.userData.renderBatch&&!obj.userData.transientLiner)
+            test(obj,indexCount(obj.geometry)/3);
+        });
+      }
       for(const {entry,distance} of candidates){
         if(distance>raycaster.far)break;
         const {obj,tree}=entry,g=obj.geometry;
@@ -209,7 +273,9 @@ export function createPartPicker(root){
           }
           visitInstances(entry.instances);continue;
         }
-        if(!tree?.data){test(obj,indexCount(g)/3);continue;}
+        // A settled cut can replace the element buffer while sharing positions.
+        // Its predecessor's triangle leaf offsets cannot index the new view.
+        if(!tree?.data||g.index!==entry.shape.index){test(obj,indexCount(g)/3);continue;}
         localRay.copy(raycaster.ray).applyMatrix4(inverse.copy(obj.matrixWorld).invert());
         const original=g.drawRange,range={start:0,count:0};
         const low=original.start,high=Math.min(indexCount(g),low+original.count);
@@ -239,7 +305,8 @@ export function createPartPicker(root){
   }
   function swap(node){
     current=node;
-    for(const [mesh,g] of selected){mesh.geometry=g;delete mesh.userData.inspectionHighlighted;}
+    const batches=root.parent?.userData.lessonApp?.batches;
+    for(const [mesh,g] of selected){mesh.geometry=g;delete mesh.userData.inspectionHighlighted;batches?.changed(mesh);}
     selected.clear();
     node?.traverseVisible(mesh=>{
       if(!mesh.isMesh||mesh.userData.renderBatch)return;
@@ -248,6 +315,7 @@ export function createPartPicker(root){
       const original=mesh.geometry;
       selected.set(mesh,original);mesh.geometry=selectedGeometry(original);
       mesh.userData.inspectionHighlighted=true;
+      batches?.changed(mesh);
     });
   }
   function mark(node,entry){
@@ -269,5 +337,5 @@ export function createPartPicker(root){
     if(current&&current===target)inspectionFade.value=Math.min(1,inspectionFade.value+step);
     return current!==target||Boolean(current&&inspectionFade.value<1)||before!==inspectionFade.value;
   }
-  register(root);return {register,mark,previewPanel,pick:ray=>intersect(ray),firstHit:ray=>intersect(ray,true),boundsChanged,metrics,advance,get ready(){return Promise.all(jobs);}};
+  register(root);return {register,prepareBranch,attachBranch,detachBranch,mark,previewPanel,pick:ray=>intersect(ray),firstHit:ray=>intersect(ray,true),boundsChanged,metrics,advance,get ready(){return Promise.all(jobs);}};
 }

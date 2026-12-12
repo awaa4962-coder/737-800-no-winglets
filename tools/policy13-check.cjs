@@ -73,7 +73,8 @@ module.exports=async({call,run,ready,offlineViewer,folder})=>{
     await wait('policy.scene.userData.renderMetrics.inspectionPrepared');
   }
   async function idle(observation=report){
-    await frame();
+    await wait("['complete','save-data'].includes(studyModules.warm.status)");
+    await run('policy.batches?.whenSettled?.()');await frame();
     const frames=()=>run('policy.scene.userData.renderMetrics.frames');
     let stable=0,prev=await frames();
     for(let i=0;i<20&&stable<2;i++){

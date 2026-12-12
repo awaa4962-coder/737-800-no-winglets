@@ -46,6 +46,7 @@ async function local(task){
 }
 function dispatch(){
   while(queue.length){
+    if(queue[0].canContinue&&!queue[0].canContinue()){queue.shift().resolve({aborted:true});continue;}
     if(unsupported||queue[0].local){
       if(fallbackActive)return;
       void local(queue.shift());continue;
@@ -62,7 +63,7 @@ function dispatch(){
 }
 export async function submit(kind,input,{localReady,canContinue}={}){
   const module=await portable(taskModuleURL);
-  if(offline&&(kind==='livery'||kind==='liveryTile'||kind==='liveryAtlas')){
+  if(offline&&(kind==='livery'||kind==='liveryTile'||kind==='liveryAtlas'||kind==='batchLOD')){
     input={...input};
     for(const key of ['url','ink','fuselage','marks'])if(input[key])input[key]=await portable(input[key]);
   }

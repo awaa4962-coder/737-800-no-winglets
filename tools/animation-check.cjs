@@ -169,6 +169,10 @@ module.exports=async function animationCheck({call,run,ready,folder,offlineViewe
   // parked-equipment view need not update either hidden rotor transform.
   await run("inspection.pose([520,759,0],[-1,.04,.01],38)");
   await until("motionAudit.app.root.getObjectsByProperty('name','installed-fan').every(f=>motionAudit.app.batches.inletVisibility(f,motionAudit.app.nav.camera,inspection.renderer.domElement.height,false).visible)");
+  // Sample the steady windmill and cloth loop after independent one-off
+  // scratch draws have finished compiling the inspection and door variants.
+  await until("['complete','save-data'].includes(studyModules.warm.status)");
+  await run('motionAudit.app.batches.whenSettled()');
   await start('loop');await until('motionAudit.frames.length>4');const before=await snapshot();
   await start('loop');await until('motionAudit.frames.length>=10');
   const after=await snapshot(),loops=await stop();

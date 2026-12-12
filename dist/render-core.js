@@ -39,6 +39,7 @@ function makeDaylightReflection(pmrem){
 export function createRenderCore(app,graphics) {
   const {viewport,params}=app;
   let started=false,dirty=true,frameRequest=0,loopTimer=0,lastFrame=0,slowFrames=0,motionPreview=false,slowSince=0,pixelMotion=false;
+  let resizeWake=0,stationarySince=0;
   let idleFence=null;
   function cancelIdle(){
     clearTimeout(loopTimer);loopTimer=0;
@@ -50,6 +51,20 @@ export function createRenderCore(app,graphics) {
     if(started&&!frameRequest&&!document.hidden)frameRequest=requestAnimationFrame(draw);
   }
   const renderer = new T.WebGLRenderer(graphics);
+  const uploads=[];
+  function scheduleUpload(kind,commit){
+    return new Promise((resolve,reject)=>{
+      uploads.push({kind,commit,resolve,reject});invalidate();
+    });
+  }
+  function uploadOne(){
+    if(!uploads.length||renderer.shadowMap.needsUpdate||app.batches?.recentWork?.())return;
+    const hd=uploads.findIndex(job=>job.kind==='hd');
+    const job=uploads.splice(hd<0?0:hd,1)[0];
+    try{job.resolve(job.commit(metrics.frames));}catch(error){job.reject(error);}
+    dirty=true;
+    return true;
+  }
   const hardware=detectHardware(renderer);
   // Let a software-rendered ambient frame finish before arming the next
   // wind/rotor tick. User input cancels this low-priority wait immediately.
@@ -84,7 +99,7 @@ export function createRenderCore(app,graphics) {
   renderer.shadowMap.render=(...args)=>{
     const pending=renderer.shadowMap.enabled&&(renderer.shadowMap.needsUpdate||renderer.shadowMap.autoUpdate);
     shadowRender(...args);
-    if(pending&&args[0]?.length){
+    if(pending&&args[0]?.length&&args[1]===scene){
       metrics.shadowPasses++;metrics.lastShadowAt=performance.now();metrics.shadowTimes.push(metrics.lastShadowAt);
       if(metrics.shadowTimes.length>512)metrics.shadowTimes.shift();
     }
@@ -143,7 +158,40 @@ export function createRenderCore(app,graphics) {
   function beginMotion(){freshClock=true;motionClock.reset();invalidate();}
   function shadowMotion(active){externalLarge=active;externalChanged=true;}
   const lightingStates=new WeakMap(),finalizedPrograms=new WeakSet();
-  const yieldCompiler=()=>new Promise(resolve=>setTimeout(resolve,0));
+  // Both light rigs and all maintenance branches share one driver producer.
+  // Only the next sample waits in line for each branch. A large baseline
+  // cannot bury a newly opened accessory behind hundreds of samples.
+  const graphicsJobs=new Set();
+  function trackGraphics(job){
+    graphicsJobs.add(job);
+    const done=()=>graphicsJobs.delete(job);
+    job.then(done,done);
+    return job;
+  }
+  async function whenGraphicsIdle(){
+    while(graphicsJobs.size)await Promise.all([...graphicsJobs]);
+  }
+  const later=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let compileTail=Promise.resolve(),compileQuietUntil=0,sliceEnd=0,sliceCount=0;
+  const presentReady=Promise.resolve(window.studyModules.firstPaint).then(()=>{
+    compileQuietUntil=Math.max(compileQuietUntil,performance.now()+180);
+  });
+  function deferCompiler(){compileQuietUntil=Math.max(compileQuietUntil,performance.now()+180);}
+  for(const type of ['pointerdown','wheel','keydown','click']){
+    document.addEventListener(type,deferCompiler,{capture:true,passive:true});
+  }
+  function blockedCompileMs(){
+    const now=performance.now(),section=app.engineSection;
+    if(document.hidden||app.nav?.flight?.active||section?.active&&(!section.stats?.settled||app.batches?.busy))return 64;
+    return Math.max(0,Math.ceil(Math.max(compileQuietUntil,(metrics.lastViewMotion??0)+150)-now));
+  }
+  async function compilerTurn(){
+    await presentReady;
+    let wait=blockedCompileMs();
+    if(!wait&&performance.now()<sliceEnd&&sliceCount<4){sliceCount++;return;}
+    do{await later(Math.max(4,wait));wait=blockedCompileMs();}while(wait);
+    sliceCount=1;sliceEnd=performance.now()+2.5;
+  }
   function lightSetup(includeInspection){
     const target=new T.Scene();
     target.environment=scene.environment;target.environmentRotation.copy(scene.environmentRotation);
@@ -163,10 +211,10 @@ export function createRenderCore(app,graphics) {
   const warmQuad=new T.PlaneGeometry(3,3),warmCamera=new T.PerspectiveCamera(40,1,.1,4);
   warmCamera.position.z=2;
   const primed=new WeakSet();
-  function drawVariants(samples,setup){
+  function drawVariants(samples,setup,expected){
     const group=new T.Group();
     for(const sample of samples){
-      const mat=sample.material,program=renderer.properties.get(mat).currentProgram;
+      const mat=sample.material,program=expected;
       if(!program||primed.has(program)||!mat.isMeshStandardMaterial)continue;
       primed.add(program);
       const quad=new T.Mesh(warmQuad,mat);quad.receiveShadow=sample.receiveShadow;group.add(quad);
@@ -183,31 +231,32 @@ export function createRenderCore(app,graphics) {
       group.removeFromParent();renderer.setScissor(box);renderer.setScissorTest(test);renderer.shadowMap.needsUpdate=old;
     }
   }
-  async function compileSamples(samples,setup){
-    await yieldCompiler();
-    const programs=new Set(),drivers=[];
-    for(let i=0;i<samples.length;i+=12){
-      const group=new T.Group(),chunk=samples.slice(i,i+12);group.add(...chunk);
-      if(renderer.compileAsync)drivers.push(renderer.compileAsync(group,app.nav.camera,setup.target));
-      else renderer.compile(group,app.nav.camera,setup.target);
-      // currentProgram can change on the next visible frame. Capture all the
-      // actual handles now, including both passes of transparent DoubleSide.
-      for(const obj of chunk){
-        const properties=renderer.properties.get(obj.material);
-        for(const program of properties.programs?.values()||[])if(!finalizedPrograms.has(program))programs.add(program);
-      }
-      if(i+12<samples.length)await yieldCompiler();
-    }
-    await Promise.all(drivers);
-    let reflected=0;
+  async function compileSample(sample,setup){
+    await compilerTurn();
+    const group=new T.Group();group.add(sample);
+    renderer.compile(group,app.nav.camera,setup.target);
+    const properties=renderer.properties.get(sample.material),expected=properties.currentProgram;
+    // r180 compileAsync repeatedly reads material.currentProgram. That can
+    // point to a different program after a production frame or another light
+    // rig. Hold the actual handles produced by this single compile instead.
+    const programs=Array.from(properties.programs?.values()||[]);
     for(const program of programs){
       if(finalizedPrograms.has(program)||!program.usedTimes)continue;
-      while(!program.isReady())await new Promise(resolve=>setTimeout(resolve,8));
-      program.getUniforms();program.getAttributes();finalizedPrograms.add(program);
-      metrics.prewarmed++;
-      if(++reflected%4===0)await yieldCompiler();
+      await compilerTurn();
+      while(program.usedTimes&&!program.isReady()){await later(12);await compilerTurn();}
+      if(!program.usedTimes)continue;
+      program.getUniforms();program.getAttributes();finalizedPrograms.add(program);metrics.prewarmed++;
     }
-    drawVariants(samples,setup);
+    if(expected?.usedTimes&&!primed.has(expected)&&sample.material.isMeshStandardMaterial){
+      await compilerTurn();
+      drawVariants([sample],setup,expected);
+    }
+  }
+  async function compileSamples(samples,setup){
+    for(const sample of samples){
+      const next=compileTail.then(()=>compileSample(sample,setup));
+      compileTail=next.catch(()=>{});await next;
+    }
   }
   function compileBranch(branch,setup,visibleOnly){
     const samples=[],keys=[],waits=new Set(),local=new Set();
@@ -237,7 +286,7 @@ export function createRenderCore(app,graphics) {
   }
   function prepareInspection(){
     const state=lightingState();
-    if(!state.baseline){
+    if(!state.baseline)state.baseline=trackGraphics(compilerTurn().then(()=>{
       const near=new T.Group(),clones=new Map(),short=hardware.tier==='software';
       app.root.traverseVisible(obj=>{
         if(!obj.isMesh)return;
@@ -254,32 +303,33 @@ export function createRenderCore(app,graphics) {
       // Retain program handles over the lifetime of this lighting setup. Geometry
       // is borrowed from loaded aircraft meshes; the samples never enter the scene.
       state.nearPrograms=clones;
-      state.baseline=Promise.all([compileBranch(scene,state.inspection,true),
+      return Promise.all([compileBranch(scene,state.inspection,true),
         compileBranch(near,state.inspection,false),compileBranch(near,state.studio,false)]).then(()=>{
         state.ready=true;invalidate();
       });
-    }
+    }));
     return state;
   }
   function warmup(branch){
     if(!started||!branch||!app.nav)return Promise.resolve();
     const state=prepareInspection();state.pending++;
-    return Promise.all([compileBranch(branch,state.inspection,false),compileBranch(branch,state.studio,false)])
-      .finally(()=>{state.pending--;invalidate();});
+    return trackGraphics(compilerTurn().then(()=>Promise.all([compileBranch(branch,state.inspection,false),compileBranch(branch,state.studio,false)]))
+      .finally(()=>{state.pending--;invalidate();}));
   }
-  function register(branch) {
-    app.batches?.register(branch);
+  function finishBranch(branch,installed) {
     branch.traverse(mesh=>{
       if(!mesh.isMesh)return;
-      applyShadowPolicy(mesh);
+      if(installed)applyShadowPolicy(mesh);
       for(const mat of Array.isArray(mesh.material)?mesh.material:[mesh.material]){
         if(surfaceMaterials.has(mat))continue;
-        surfaceMaterials.add(mat);
+        if(installed)surfaceMaterials.add(mat);
         registerSurfaceMaterial(mat,reflectiveFinish,daylight.texture);
         if(roomVisible)updateSurfaceEnvironment(mat,scene.environment,scene.environmentRotation);
       }
     });
   }
+  function register(branch){app.batches?.register(branch);finishBranch(branch,true);}
+  function registerWarmMaterials(branch){finishBranch(branch,false);}
   let previewRatio=.80;
   function sizeBuffer(){
     const w=viewport.clientWidth,h=viewport.clientHeight;
@@ -310,13 +360,17 @@ export function createRenderCore(app,graphics) {
     if(!['auto','full','lean','short-shadow','base-coat'].includes(policy))throw Error('Unknown shader quality');
     tierOverride=policy;updateTiers(app.nav.camera,app.nav);invalidate();
   }
-  function syncRoom(occludersMoving=false){
+  function syncRoom(occludersMoving=false,occludersChanged=false){
     const {nav,maintenance,engineSection}=app;
     const {walker,camera,photo:activePhoto,separated,view,selected}=nav;
     const inspected=app.training.inspected;
     updateTiers(camera,nav);
+    const moving=!!metrics.viewChanging&&!instantMotion();
+    if(!moving)paintMotionStart=null;
+    else paintMotionStart??=performance.now();
     app.updateAdaptivePaint?.(camera,{width:viewport.clientWidth,height:viewport.clientHeight},
-      {moving:!!metrics.viewChanging&&!instantMotion(),occludersMoving,disabled:separated,invalidate,firstHit:app.picker.firstHit});
+      {moving,lowResolution:moving&&performance.now()-paintMotionStart>=110,occludersMoving,occludersChanged,
+       disabled:separated,invalidate,firstHit:app.picker.firstHit});
     const serviceView=!!(maintenance.state.cowlSide||maintenance.state.coreCowlSide||maintenance.state.fuelOpen||inspected);
     const localSpan=camera.isPerspectiveCamera?2*camera.position.distanceTo(nav.controls.target)*Math.tan(T.MathUtils.degToRad(camera.fov/2)):(camera.top-camera.bottom)/camera.zoom;
     const inspectLight=localSpan<7||walker.active||serviceView||(engineSection.active&&environment==='hangar')||photos[activePhoto]?.part==='gear'||activePhoto==='bellyPanels'||activePhoto==='outflow';
@@ -438,7 +492,7 @@ export function createRenderCore(app,graphics) {
     }
     return false;
   }
-  let walkElapsedMs=0,resumeOnSimulationClock=false;
+  let walkElapsedMs=0,resumeOnSimulationClock=false,paintMotionStart=null;
   const motionClock=createMotionClock({
     allowed:()=>hardware.tier==='software'&&overload>=3&&lateMs>68&&!document.hidden&&!instantMotion(),
     requestFrame:invalidate,
@@ -454,6 +508,7 @@ export function createRenderCore(app,graphics) {
       const m=app.maintenance.advance(dt,snap,!between,resumeOnSimulationClock?undefined:performance.now());
       if(!m.largeMoving)resumeOnSimulationClock=false;
       const p=app.panels?.advance(dt,snap);
+      m.maintenanceMoving=m.largeMoving;m.panelsMoving=p?.largeMoving;
       if(p){
         for(const flag of ['moving','active','boundsChanged','changed','largeMoving','largeChanged'])
           m[flag] ||= p[flag];
@@ -474,6 +529,9 @@ export function createRenderCore(app,graphics) {
     else{previewShadowTarget=shadow.map;shadow.map=fullShadowTarget;shadow.mapSize.setScalar(2048);}
     motionShadow=active;metrics.shadowResolution=shadow.mapSize.x;
   }
+  function enablePreview(ratio){
+    previewRatio=ratio;motionPreview=true;metrics.previewRatio=ratio;sizeBuffer();
+  }
   function draw(now){
     const {nav,surfaces,reverse,engineSection,maintenance,picker,reversers}=app;
     frameRequest=0;if(document.hidden)return;metrics.scheduledFrames=(metrics.scheduledFrames||0)+1;
@@ -487,6 +545,11 @@ export function createRenderCore(app,graphics) {
     }
     freshClock=false;lastFrame=now;metrics.dt=delta;metrics.peakDt=Math.max(metrics.peakDt,delta);
     const surfaceMoving=surfaces.update(snap?10:delta);
+    const software=hardware.tier==='software';
+    // Resizing the default framebuffer can wait for outstanding raster work.
+    // Sample the actual actuator clock after that wait, before drawing its pose.
+    if(software&&!snap&&!motionPreview&&!(app.apron?.active&&app.apron.state.paused)&&
+      app.panels.entries.some(panel=>panel.cowlKind&&panel.value!==panel.target))enablePreview(.48);
     const ms=motionClock.frame(delta,snap);
     // Evaluate the carried connector against this frame's head pose.
     const apronMoving=app.apron?.active&&app.apron.advance(Math.min(.25,elapsed/1000));
@@ -503,18 +566,26 @@ export function createRenderCore(app,graphics) {
     const interactive=!snap&&(flight||surfaceMoving||ms.largeMoving||externalLarge);
     if(pixelMotion&&!interactive)dirty=true;
     pixelMotion=interactive;
-    if(interactive){
+    // Reallocating ANGLE's default framebuffer can synchronously drain the
+    // GPU. A door stroke or a single late frame is a poor reason to resize it.
+    const resizeCandidate=interactive&&(software||(flight&&!ms.largeMoving&&!surfaceMoving&&!externalLarge));
+    if(resizeCandidate){
+      if(resizeWake){clearTimeout(resizeWake);resizeWake=0;}stationarySince=0;
       if(!slowSince)slowSince=now;
       if(busy>42)slowFrames=Math.min(12,slowFrames+1);
       else if(elapsed>0)slowFrames=Math.max(0,slowFrames-.35);
       const knownSlow=hardware.tier==='software'&&overload>=3&&lateMs>68;
-      if(!motionPreview&&(knownSlow||slowFrames>=3||hardware.tier==='software'&&ms.largeMoving)){
+      if(!motionPreview&&(knownSlow||slowFrames>=(software?3:7)&&now-slowSince>=(software?0:360)||software&&ms.largeMoving)){
         const costly=lateMs>95||ms.largeMoving;
-        previewRatio=hardware.tier==='software'?(costly?.48:.60):.85;
-        motionPreview=true;metrics.previewRatio=previewRatio;sizeBuffer();
+        enablePreview(software?(costly?.48:.60):.85);
       }
     }else{slowFrames=0;slowSince=0;}
-    if(motionPreview&&!interactive){motionPreview=false;sizeBuffer();dirty=true;}
+    if(motionPreview&&!interactive){
+      if(!stationarySince)stationarySince=now;
+      if(software||snap||now-stationarySince>=180){
+        motionPreview=false;stationarySince=0;clearTimeout(resizeWake);resizeWake=0;sizeBuffer();dirty=true;
+      }else if(!resizeWake)resizeWake=setTimeout(()=>{resizeWake=0;invalidate();},185);
+    }
     const previousPhase=el('reverse-status').dataset.phase;
     const activeSection=engineSection.active;
     const reverseMotion=!maintenance.closingCowls&&reverse.step(delta,reversers,
@@ -527,7 +598,9 @@ export function createRenderCore(app,graphics) {
     // At the latch-release pose the closed shadow still fits the shell. Avoid
     // allocating and drawing an extra depth target on the first response frame.
     const unlocking=cowlTravel.get(maintenance.state.cowlSide);
-    const firstUnlatch=hardware.tier==='software'&&!snap&&ms.largeMoving&&unlocking?.value<.12&&
+    const firstUnlatch=!snap&&ms.largeMoving&&
+      (!ms.maintenanceMoving||(unlocking?.moving&&unlocking.target===1&&unlocking.value<.12&&
+        !app.maintenance.state.coreCowlSide))&&(!ms.panelsMoving||app.panels.closedShadowFits())&&
       !surfaceMoving&&!reverseMoving&&!externalLarge;
     if(exact||large&&!firstUnlatch&&now-lastLargeShadow>=110){
       selectShadowPreview(!exact&&!snap&&large&&motionPreview&&hardware.tier==='software');
@@ -555,9 +628,14 @@ export function createRenderCore(app,graphics) {
     }
     fanTime=now;
     const lampChange=maintenance.tick(now/1000,snap);
+    const uploaded=uploadOne();
     if(dirty||animateEngine||reverseMotion||lampChange||fanChanged||hilite||exact){
-      syncRoom(Boolean(surfaceMoving||ms.boundsChanged||ms.largeChanged||reverseMotion||apronMoving||externalLarge));renderer.render(scene,camera);metrics.frames++;dirty=false;
+      syncRoom(!snap&&Boolean(surfaceMoving||ms.moving||reverseMoving||apronMoving||externalLarge),
+        Boolean(ms.boundsChanged||ms.largeChanged||reverseMoving||apronMoving||externalLarge));
+      engineSection.beforePresent?.(flight||large||ms.largeChanged||ms.boundsChanged||apronMoving||uploaded||renderer.shadowMap.needsUpdate);
+      renderer.render(scene,camera);engineSection.afterPresent?.();metrics.frames++;dirty=false;
     }
+    if(uploads.length)invalidate();
     if(maintenance.state.lights&&!snap&&!frameRequest&&!lightTimer){
       const phase=now%1200,edge=[75,190,265,1200].find(t=>t>phase);
       lightTimer=setTimeout(()=>{lightTimer=0;invalidate();},Math.ceil(edge-phase)+1);
@@ -627,5 +705,5 @@ export function createRenderCore(app,graphics) {
     warmup(app.root);
     invalidate();
   }
-  return {renderer,scene,ground,hardware,setShaderPolicy,invalidate,beginMotion,instantMotion,shadowMotion,warmup,register,sizeBuffer,start};
+  return {renderer,scene,ground,hardware,scheduleUpload,setSurfaceTier,setShaderPolicy,invalidate,beginMotion,instantMotion,shadowMotion,warmup,whenGraphicsIdle,register,registerWarmMaterials,sizeBuffer,start};
 }

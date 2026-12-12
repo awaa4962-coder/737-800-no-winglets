@@ -1,5 +1,7 @@
 import * as T from 'three';
-import {installMotionBatchShadow} from './render-policy.js';
+import {submit} from './workers/pool.js';
+import {batchLodURL} from './workers/batch-lod.js';
+import {installMotionBatchShadow,warmMotionCaster} from './motion-shadow.js';
 
 // Original nodes retain their geometry, names and local pivots for inspection,
 // animation and ray casting. Render only compatible opaque surfaces together.
@@ -20,7 +22,7 @@ function primitive(node) {
 }
 function compatible(node,kind) {
   const m=node.material,g=node.geometry;
-  if (!m || Array.isArray(m) || !m.visible || m.isShaderMaterial || !g?.attributes.position || g.distantRoof ||
+  if (node.userData.transientLiner || !m || Array.isArray(m) || !m.visible || m.isShaderMaterial || !g?.attributes.position || g.distantRoof ||
       m.wireframe || g.drawRange.start || g.drawRange.count!==Infinity || node.onBeforeRender!==T.Object3D.prototype.onBeforeRender) return false;
   if (kind==='mesh' && (m.transparent || node.instanceColor || node.morphTexture || g.morphAttributes.position ||
       node.userData.shadowTriangles || node.count>96)) return false;
@@ -29,7 +31,7 @@ function compatible(node,kind) {
   return !m.userData.paintRegion && !g.attributes.tangent && !g.attributes.skinIndex &&
     !Object.keys(g.attributes).some(k=>!['position','normal','uv','color','inspectionMask'].includes(k));
 }
-function setupBucket(members,software) {
+function* setupBucket(members,software) {
   const first=members[0], kind=primitive(first), geometry=new T.BufferGeometry();
   const shape=first.geometry.attributes,slots=[];
   let points=0,indices=0;
@@ -38,7 +40,7 @@ function setupBucket(members,software) {
     const sourceCount=g.index?.count??p.count;
     const topology=primitive(obj);
     const indexCount=topology==='loop'?sourceCount*2:topology==='line'?Math.max(0,sourceCount-1)*2:sourceCount;
-    slots.push({obj,start:points,offset:indices,indexCount,count,source:g,indexVersion:g.index?.version,
+    slots.push({obj,start:points,offset:indices,indexCount,count,source:g,sourceIndex:g.index,indexVersion:g.index?.version,
       cached:new T.Matrix4(),matrixVersion:-1,valid:false});
     points+=p.count*count;indices+=indexCount*count;
   }
@@ -57,11 +59,13 @@ function setupBucket(members,software) {
   // Logical originals provide the authoritative hit geometry.
   proxy.raycast=()=>{};
   for(const slot of slots){
-    const {obj,start,count}=slot,g=obj.geometry,p=g.attributes.position;
+    yield;
+    const {obj,start,count,source:g}=slot,p=g.attributes.position;
     for(const key of ['uv','color']){
       const dest=geometry.attributes[key],source=g.attributes[key];
       if(!dest||!source)continue;
       for(let j=0;j<count;j++)for(let i=0;i<p.count;i++){
+        if(i&&!(i%4096))yield;
         const off=(start+j*p.count+i)*dest.itemSize;
         for(let c=0;c<dest.itemSize;c++)dest.array[off+c]=source.getComponent(i,c);
       }
@@ -69,12 +73,12 @@ function setupBucket(members,software) {
   }
   const faceFiltering=software&&kind==='mesh' && first.material.side!==T.DoubleSide &&
     !first.material.displacementMap && indices>=150;
-  const batch={proxy,slots,indexCache:null,baseIndices:faceFiltering?new Index(indices):null,
+  const batch={proxy,slots,indexCache:null,
     planes:faceFiltering?new Float32Array(indices/3*4):null,lastEye:new T.Vector3(Infinity,0,0)};
   if(software&&kind==='mesh'&&proxy.castShadow)installMotionBatchShadow(batch);
   return batch;
 }
-function updateSlot(slot,geometry) {
+function* updateSlot(slot,geometry) {
   const {obj,source,start,count}=slot,p=source.attributes.position,normal=source.attributes.normal;
   const version=obj.instanceMatrix?.version??0;
   if(slot.valid && slot.cached.equals(obj.matrixWorld) && slot.matrixVersion===version)return false;
@@ -87,6 +91,7 @@ function updateSlot(slot,geometry) {
     const out=geometry.attributes.position.array,ns=geometry.attributes.normal?.array;
     const base=(start+j*p.count)*3;
     for(let k=0;k<xyz.length;k+=3){
+      if(k&&!(k%12288))yield;
       const x=xyz[k],y=xyz[k+1],z=xyz[k+2],i=base+k;
       out[i]=m[0]*x+m[4]*y+m[8]*z+m[12];
       out[i+1]=m[1]*x+m[5]*y+m[9]*z+m[13];
@@ -107,30 +112,34 @@ function updateSlot(slot,geometry) {
 // the eye (brake stacks, ferrules and rims). Cache their geometric face planes.
 // The tolerance keeps edge-on triangles for the GPU. Shadow casters keep their
 // full index buffer for the light's independent viewing direction.
-function cacheFacePlanes(batch,indices,count){
+function* cacheFacePlanes(batch){
+  const indices=batch.staticIndices;
   const pos=batch.proxy.geometry.attributes.position.array,planes=batch.planes;
-  const sign=batch.proxy.material.side===T.BackSide?-1:1;
-  for(let i=0,j=0;i<count;i+=3,j+=4){
+  for(let i=0,j=0;i<indices.length;i+=3,j+=4){
+    if(i&&!(i%1536))yield;
     const a=indices[i]*3,b=indices[i+1]*3,c=indices[i+2]*3;
     const x=pos[a],y=pos[a+1],z=pos[a+2],ux=pos[b]-x,uy=pos[b+1]-y,uz=pos[b+2]-z;
     const vx=pos[c]-x,vy=pos[c+1]-y,vz=pos[c+2]-z;
     const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
-    // Inside liners use Three's back-face material and should only submit
-    // triangles facing into the cabin. Mirror the cached plane normal once.
-    const length=(Math.sqrt(nx*nx+ny*ny+nz*nz)||1)*sign;
+    const length=Math.sqrt(nx*nx+ny*ny+nz*nz)||1;
     planes[j]=nx/length;planes[j+1]=ny/length;planes[j+2]=nz/length;
     planes[j+3]=-(nx*x+ny*y+nz*z)/length;
   }
-  batch.total=count;
 }
 function facingIndices(batch,cam){
-  const g=batch.proxy.geometry,out=g.index.array,src=batch.baseIndices,p=batch.planes;
+  const g=batch.proxy.geometry,out=g.index.array,src=batch.staticIndices,p=batch.planes;
   const orthographic=cam.isOrthographicCamera,dir=orthographic?towardCamera:eye;
+  const side=batch.proxy.material.side,sign=side===T.BackSide?-1:1;
+  const x=dir.x*sign,y=dir.y*sign,z=dir.z*sign,w=orthographic?0:sign;
   let at=0;
-  for(let i=0,j=0;i<batch.total;i+=3,j+=4){
-    if(p[j]*dir.x+p[j+1]*dir.y+p[j+2]*dir.z+(orthographic?0:p[j+3])<-.00006)continue;
-    out[at++]=src[i];out[at++]=src[i+1];out[at++]=src[i+2];
+  for(const seg of batch.segments)if(seg.visible){
+    const end=seg.start+seg.count;
+    for(let i=seg.start,j=i/3*4;i<end;i+=3,j+=4){
+      if(side!==T.DoubleSide&&p[j]*x+p[j+1]*y+p[j+2]*z+p[j+3]*w<-.00006)continue;
+      out[at++]=src[i];out[at++]=src[i+1];out[at++]=src[i+2];
+    }
   }
+  batch.filteredSide=side;
   uploadPrefix(g.index,at);g.setDrawRange(0,at);batch.lastEye.copy(dir);batch.ortho=orthographic;return at;
 }
 function uploadPrefix(attribute,count){
@@ -195,13 +204,14 @@ function filterBarrel(mesh,stats){
 // Each rest-pose bucket has immutable cell-ordered indices. Native GPUs
 // draw contiguous visible runs by offset, without rewriting the index when
 // the camera moves. The software path additionally packs front-facing faces.
-function makeSegments(batch){
+function* makeSegments(batch){
   const geo=batch.proxy.geometry,positions=geo.attributes.position,Index=geo.index.array.constructor;
   const tmp=new Index(geo.index.count),v=new T.Vector3(),segments=[];
   for(const slot of batch.slots){
-    updateSlot(slot,geo);
+    yield;yield* updateSlot(slot,geo);
     const end=writeIndices(tmp,0,slot),step=slot.obj.isMesh?3:2,cells=new Map();
     for(let i=0;i<end;i+=step){
+      if(i&&!(i%(step*384)))yield;
       let key=0;
       if(end>900){
         let x=0,y=0,z=0;
@@ -223,6 +233,9 @@ function makeSegments(batch){
   let at=0;
   for(const s of segments){s.start=at;s.count=s.indices.length;indices.set(s.indices,at);at+=s.count;delete s.indices;}
   batch.segments=segments;batch.staticIndices=indices;
+  batch.levels=[{indices,error:0}];
+  if(batch.planes)yield* cacheFacePlanes(batch);
+  for(const seg of segments){seg.lodStart=[seg.start];seg.lodCount=[seg.count];seg.lodOffset=[0];}
   batch.packed=geo.index; // The primary element buffer is the full-resolution atlas.
   batch.runs=[batch.proxy];
   batch.shadowIndex=new T.BufferAttribute(new Index(at),1);
@@ -269,153 +282,6 @@ function spanProxy(batch,i){
   p.renderOrder=base.renderOrder;p.raycast=base.raycast;p.userData.renderBatch=true;p.name=base.name;
   base.parent.add(p);batch.runs.push(p);return p;
 }
-// A local surface-error hierarchy, independent of observer direction. Each
-// collapse is between original vertices in the same connected component.
-// At an open edge its in-plane normal is an extra constraint: planar face
-// interiors can simplify freely, but thin rims and silhouettes stay put.
-const lodPitch=.31,lodTolerance=.013;
-function prepareLevels(b){
-  const g=b.proxy.geometry,p=g.attributes.position.array,norm=g.attributes.normal?.array;
-  const uv=g.attributes.uv?.array,color=g.attributes.color,src=b.staticIndices,Index=src.constructor;
-  b.levels=[{indices:src,error:0}];
-  for(const s of b.segments){s.lodStart=[s.start];s.lodCount=[s.count];s.lodOffset=[0];}
-  if(!b.proxy.isMesh||src.length<240||b.proxy.material.displacementMap)return;
-  const size=p.length/3,parent=Int32Array.from({length:size},(_,i)=>i),boundary=new Map(),edges=new Map();
-  const component=i=>{while(i!==parent[i]){parent[i]=parent[parent[i]];i=parent[i];}return i;};
-  function edge(a,j,k){
-    const key=Math.min(a,j)*size+Math.max(a,j);
-    if(edges.has(key)){edges.set(key,null);return;}
-    edges.set(key,[a,j,k]);
-  }
-  for(let i=0;i<src.length;i+=3){
-    const a=src[i],j=src[i+1],k=src[i+2],h=component(a);
-    parent[component(j)]=h;parent[component(k)]=h;
-    edge(a,j,k);edge(j,k,a);edge(k,a,j);
-  }
-  for(const e of edges.values())if(e){
-    const [a,j,k]=e,u=a*3,v=j*3,w=k*3;
-    const x=p[v]-p[u],y=p[v+1]-p[u+1],z=p[v+2]-p[u+2];
-    const sx=p[w]-p[u],sy=p[w+1]-p[u+1],sz=p[w+2]-p[u+2];
-    const along=(x*sx+y*sy+z*sz)/(x*x+y*y+z*z||1);
-    const nx=sx-along*x,ny=sy-along*y,nz=sz-along*z,len=Math.hypot(nx,ny,nz)||1;
-    for(const h of [a,j]){
-      if(!boundary.has(h))boundary.set(h,[]);
-      boundary.get(h).push(nx/len,ny/len,nz/len);
-    }
-  }
-  edges.clear();
-  // Match duplicate boundary positions as a group. Each UV chart keeps its
-  // own original representative at the common point, even at a hard rim.
-  const seam=new Array(size),seamsBySlot=new Map();
-  for(const slot of b.slots){
-    const duplicates=new Map(),groups=[],last=slot.start+slot.count*slot.source.attributes.position.count;
-    for(let i=slot.start;i<last;i++)if(boundary.has(i)){
-      const key=p[i*3]+','+p[i*3+1]+','+p[i*3+2],prior=duplicates.get(key);
-      if(prior===undefined)duplicates.set(key,i);
-      else if(typeof prior==='number'){
-        const group=[prior,i];duplicates.set(key,group);groups.push(group);seam[prior]=seam[i]=group;
-      }else{prior.push(i);seam[i]=prior;}
-    }
-    seamsBySlot.set(slot,groups);
-  }
-  function edgeError(i,dx,dy,dz){
-    const n=boundary.get(i);let error=0;
-    if(n)for(let k=0;k<n.length;k+=3)error=Math.max(error,Math.abs(n[k]*dx+n[k+1]*dy+n[k+2]*dz));
-    return error;
-  }
-  function lossAt(v,h,dx,dy,dz,d2){
-    const k=v*3,j=h*3;
-    if(component(v)!==component(h)||boundary.has(v)!==boundary.has(h))return Infinity;
-    if(norm&&norm[k]*norm[j]+norm[k+1]*norm[j+1]+norm[k+2]*norm[j+2]<.72)return Infinity;
-    if(uv&&(Math.abs(uv[v*2]-uv[h*2])>.38||Math.abs(uv[v*2+1]-uv[h*2+1])>.38))return Infinity;
-    if(color&&(Math.abs(color.getX(v)-color.getX(h))>.03||Math.abs(color.getY(v)-color.getY(h))>.03||Math.abs(color.getZ(v)-color.getZ(h))>.03))return Infinity;
-    return norm?Math.max(Math.abs(norm[k]*dx+norm[k+1]*dy+norm[k+2]*dz),
-      Math.abs(norm[j]*dx+norm[j+1]*dy+norm[j+2]*dz),edgeError(v,dx,dy,dz),edgeError(h,dx,dy,dz)):Math.sqrt(d2);
-  }
-  const remap=new Int32Array(size);
-  {
-    const pitch=lodPitch,tolerance=lodTolerance;
-    const reduced=new Index(src.length);let length=0,maxError=0;
-    const cellKey=k=>Math.floor(p[k]/pitch)+32768*Math.floor(p[k+1]/pitch)+1073741824*Math.floor(p[k+2]/pitch);
-    for(const slot of b.slots){
-      const seamGrid=new Map(),grid=new Map(),first=slot.start,last=first+slot.count*slot.source.attributes.position.count;
-      for(const group of seamsBySlot.get(slot)){
-        const k=group[0]*3,key=cellKey(k);
-        let anchors=seamGrid.get(key);if(!anchors){anchors=[];seamGrid.set(key,anchors);}
-        let matched=false;
-        for(const prior of anchors){
-          if(group.length!==prior.length)continue;
-          const j=prior[0]*3,dx=p[k]-p[j],dy=p[k+1]-p[j+1],dz=p[k+2]-p[j+2],d2=dx*dx+dy*dy+dz*dz;
-          if(d2>pitch*pitch)continue;
-          const picked=[];let error=0;
-          for(const v of group){
-            let best=Infinity,anchor;
-            for(const h of prior)if(!picked.includes(h)){
-              const d=lossAt(v,h,dx,dy,dz,d2);if(d<best){best=d;anchor=h;}
-            }
-            if(best>tolerance)break;
-            picked.push(anchor);error=Math.max(error,best);
-          }
-          if(picked.length===group.length){
-            group.forEach((v,i)=>remap[v]=picked[i]);maxError=Math.max(maxError,error);matched=true;break;
-          }
-        }
-        if(!matched){anchors.push(group);for(const v of group)remap[v]=v;}
-      }
-      for(let v=first;v<last;v++){
-        const k=v*3,x=p[k],y=p[k+1],z=p[k+2],key=cellKey(k);
-        if(seam[v])continue;
-        let heads=grid.get(key);
-        if(!heads){grid.set(key,[v]);remap[v]=v;continue;}
-        let match=-1,best=pitch*pitch,loss=0;
-        for(const h of heads){
-          const j=h*3,dx=x-p[j],dy=y-p[j+1],dz=z-p[j+2],d2=dx*dx+dy*dy+dz*dz;
-          if(d2>best)continue;
-          const error=lossAt(v,h,dx,dy,dz,d2);
-          if(error>tolerance)continue;
-          best=d2;match=h;loss=error;
-        }
-        if(match<0){heads.push(v);remap[v]=v;}else{remap[v]=match;maxError=Math.max(maxError,loss);}
-      }
-    }
-    // Never substitute an inverted face. All vertices of a physical
-    // face return to their source positions; repeat until its neighbours agree.
-    let repaired;
-    do{repaired=false;
-    for(let i=0;i<src.length;i+=3){
-      const a=src[i],j=src[i+1],k=src[i+2],v=remap[a],w=remap[j],u=remap[k];
-      if(v===w||w===u||v===u||a===v&&j===w&&k===u)continue;
-      const aa=3*a,jj=3*j,kk=3*k,vv=3*v,ww=3*w,uu=3*u;
-      const x=p[jj]-p[aa],y=p[jj+1]-p[aa+1],z=p[jj+2]-p[aa+2];
-      const l=p[kk]-p[aa],m=p[kk+1]-p[aa+1],n=p[kk+2]-p[aa+2];
-      const X=p[ww]-p[vv],Y=p[ww+1]-p[vv+1],Z=p[ww+2]-p[vv+2];
-      const L=p[uu]-p[vv],M=p[uu+1]-p[vv+1],N=p[uu+2]-p[vv+2];
-      if((y*n-z*m)*(Y*N-Z*M)+(z*l-x*n)*(Z*L-X*N)+(x*m-y*l)*(X*M-Y*L)<-1e-18){
-        for(const i of [a,j,k]){if(seam[i])for(const h of seam[i])remap[h]=h;else remap[i]=i;}
-        repaired=true;
-      }
-    }
-    }while(repaired);
-    for(const s of b.segments){
-      const start=length;
-      for(let i=s.start;i<s.start+s.count;i+=3){
-        const a=remap[src[i]],j=remap[src[i+1]],k=remap[src[i+2]];
-        if(a===j||a===k||j===k)continue;
-        reduced[length++]=a;reduced[length++]=j;reduced[length++]=k;
-        for(const h of [a,j,k]){
-          const x=p[h*3],y=p[h*3+1],z=p[h*3+2],lo=s.box.min,hi=s.box.max;
-          lo.x=Math.min(lo.x,x);lo.y=Math.min(lo.y,y);lo.z=Math.min(lo.z,z);
-          hi.x=Math.max(hi.x,x);hi.y=Math.max(hi.y,y);hi.z=Math.max(hi.z,z);
-        }
-      }
-      s.lodStart.push(start);s.lodCount.push(length-start);s.lodOffset.push(0);
-    }
-    // Store a second topology only for a measurable reduction. The main
-    // and shadow passes keep direct access to the original mesh.
-    if(length<src.length*.90)b.levels.push({indices:reduced.slice(0,length),error:maxError});
-  }
-
-}
 const screenFrustum=new T.Frustum(),screenMatrix=new T.Matrix4(),fanEye=new T.Vector3(),fanDirection=new T.Vector3();
 const inletSphere=new T.Sphere(),localInverse=new T.Matrix4(),discCenter=new T.Vector3();
 // The opening bounds include the rolled inlet lip. Radius is used only for
@@ -455,17 +321,96 @@ export function installAirframeBatches(root,scene,tier='software') {
   // it returns to this pose. No per-frame vertex or normal baking is needed.
   function movingRoot(obj){for(let n=obj;n&&n!==root;n=n.parent)if(n.userData.dynamicTransform)return n;return null;}
   const registry=new Map(),restorable=[],cache=new Map(),formats=new WeakMap(),seen=new WeakSet(),legends=new Set();
-  let dirtyLayout=true,lists=new Map(),geometryPolicy='spatial',enabled=true;
+  const groups=new Map(),dirty=new Set(),afterPaint=new Set(),changedObjects=new Map(),branches=new Map(),scopes=new WeakMap();
+  const pendingLOD=new Set(),lodResults=new Map(),waiters=[];
+  let membershipMs=0,preparationMs=0,blockedUntil=0,waitingFirstBind=false;
+  let geometryPolicy='spatial',enabled=true,work=null,timer=0,lastWork=-Infinity,revision=0,painted=0,scan;
+  Object.assign(stats,{publishedLOD0:0,publishedLOD1:0,lastCommitMs:0,lastDiscoveryMs:0,staleWorkerResults:0});
   Object.assign(stats,{geometryPolicy,spatialTriangles:0,outsideSlotTriangles:0,geometryWrites:0,uploadIndices:0});
   const batchGroup=new T.Group();batchGroup.name='Aircraft draw batches';scene.add(batchGroup);
-  function register(branch,rebase=false){
-    branch.updateWorldMatrix(true,true);
-    branch.traverse(obj=>{
-      if(!seen.has(obj)){
-        seen.add(obj);obj.addEventListener('childadded',e=>register(e.child));
+  function mark(key,firstView=painted){
+    if(key==null)return;
+    const group=groups.get(key);
+    if(group){group.version=++revision;group.firstView=Math.max(group.firstView||0,firstView);}
+    if((group?.firstView||0)>painted){dirty.delete(key);afterPaint.add(key);}
+    else dirty.add(key);
+  }
+  function keyFor(obj,record){
+    const g=obj.geometry,m=obj.material;
+    if(!compatible(obj,record.kind)||g.attributes.position.count*(obj.isInstancedMesh?obj.count:1)>28000)return null;
+    let format=formats.get(g);
+    if(!format){
+      format=Object.keys(g.attributes).filter(k=>k!=='inspectionMask'&&!(k==='uv'&&g.attributes.uv.itemSize===2)).sort().map(k=>k+g.attributes[k].itemSize).join(',');
+      formats.set(g,format);
+    }
+    return [record.scope,record.kind==='mesh'?'m':'l',m.id,obj.receiveShadow,obj.renderOrder,format].join('|');
+  }
+  function classify(obj,record,rebase=false,firstView=painted){
+    if(obj.userData.inspectionHighlighted)return;
+    const old=record.key,key=keyFor(obj,record);
+    if(!rebase&&old===key&&record.material===obj.material&&record.geometry===obj.geometry&&record.index===obj.geometry?.index&&record.indexVersion===obj.geometry?.index?.version)return;
+    record.key=key;record.material=obj.material;record.geometry=obj.geometry;record.index=obj.geometry?.index;record.indexVersion=record.index?.version;
+    if(old!=null&&old!==key){groups.get(old)?.members.delete(obj);mark(old,firstView);}
+    if(key!=null){
+      if(!groups.has(key))groups.set(key,{members:new Set(),version:0});
+      groups.get(key).members.add(obj);mark(key,firstView);
+    }
+  }
+  function changed(obj,firstView=painted&&painted+1,measuredByScan=false){
+    const r=registry.get(obj);
+    if(!r||changedObjects.has(obj))return;
+    const started=performance.now(),old=cache.get(r.key);
+    if(r.key!=null&&(r.material!==obj.material||r.geometry!==obj.geometry||r.index!==obj.geometry?.index||r.indexVersion!==obj.geometry?.index?.version||old&&old.proxy.renderOrder!==obj.renderOrder)){
+      if(old&&!old.suspended){
+        old.suspended=true;
+        for(const run of old.runs)run.visible=false;
       }
+      mark(r.key,firstView);
+    }
+    changedObjects.set(obj,firstView);holdForOriginal(firstView);schedule();
+    if(!measuredByScan)membershipMs+=performance.now()-started;
+  }
+  function register(branch,rebase=false){
+    const started=performance.now();
+    const firstView=painted&&painted+1;
+    branches.set(branch,{rebase:!!(rebase||branches.get(branch)?.rebase),firstView});
+    holdForOriginal(firstView);schedule();membershipMs+=performance.now()-started;
+  }
+  // Discovery itself can walk and update a large attached branch. Yield even
+  // that preparation until the intact native scene has presented its first pose.
+  function holdForOriginal(epoch){
+    if(epoch<=painted||epoch<=blockedUntil)return;
+    blockedUntil=epoch;scene.userData.lessonApp?.invalidate();
+  }
+  function forget(obj){
+    const record=registry.get(obj);if(!record)return;
+    if(record.key!=null){groups.get(record.key)?.members.delete(obj);mark(record.key);}
+    registry.delete(obj);legends.delete(obj);changedObjects.delete(obj);rest.delete(obj);
+  }
+  function* discover(branch,rebase,base=false,firstView=painted){
+    let attached=false,inherited='';
+    for(let n=branch;n;n=n.parent)if(n===root){attached=true;break;}
+    if(attached){
+      for(let n=branch.parent;n;n=n.parent)if(n.userData.batchScope||scopes.get(n)){inherited=n.userData.batchScope||scopes.get(n);break;}
+      if(!inherited&&!base)inherited=scopes.get(branch)||'added-'+(branch.isGroup?branch.id:branch.parent?.id);
+      branch.updateWorldMatrix(true,true);
+    }
+    const stack=[[branch,inherited]];let count=0;
+    while(stack.length){
+      const [obj,scope]=stack.pop(),own=obj.userData.batchScope||scope;
+      for(let i=obj.children.length-1;i>=0;i--)stack.push([obj.children[i],own]);
+      if(++count%64===0)yield;
+      if(!attached){forget(obj);continue;}
+      if(!seen.has(obj)){
+        seen.add(obj);scopes.set(obj,own);
+        obj.addEventListener('childadded',e=>register(e.child));
+        obj.addEventListener('childremoved',e=>register(e.child));
+      }
+      const existing=registry.get(obj);
+      if(existing&&!rebase){classify(obj,existing,false,firstView);continue;}
       const kind=primitive(obj);
-      if(!kind||(!rebase&&registry.has(obj)))return;
+      if(!kind)continue;
+      if(software&&obj.castShadow)warmMotionCaster(obj);
       if(obj.userData.inkHeight)legends.add(obj);
       const moving=movingRoot(obj);
       rest.set(obj,moving?{world:obj.matrixWorld.clone(),version:obj.instanceMatrix?.version??0,
@@ -473,12 +418,11 @@ export function installAirframeBatches(root,scene,tier='software') {
       let zone=0,portal=null;
       for(let n=obj;n&&n!==root;n=n.parent){
         if(n.userData.observationPorts)portal=n;
-        if(n.userData.part)zone=n.id;
-        if(n===moving)zone=n.id;
+        if(n.userData.part||n===moving)zone=n.id;
       }
-      registry.set(obj,{kind,zone,portal,material:obj.material,geometry:obj.geometry});
-      dirtyLayout=true;
-    });
+      const record=existing||{};Object.assign(record,{kind,zone,portal,scope:own});
+      registry.set(obj,record);classify(obj,record,rebase,firstView);
+    }
   }
   function atRest(obj,slot){
     const pose=rest.get(obj);
@@ -489,8 +433,8 @@ export function installAirframeBatches(root,scene,tier='software') {
     if(!pose.instances||!pose.instances.every((v,i)=>v===obj.instanceMatrix.array[i]))return false;
     pose.version=version;slot.matrixVersion=version;return true;
   }
-  register(root);
   if(software)root.traverse(mesh=>{if(mesh.userData.paintedBarrel)filterBarrel(mesh,stats);});
+  for(const _ of discover(root,false,true)){}
   const roofs=[];
   root.traverse(obj=>{
     const fine=obj.geometry,level=fine?.distantRoof;
@@ -508,7 +452,7 @@ export function installAirframeBatches(root,scene,tier='software') {
   const prevBefore=Object.hasOwn(scene,'onBeforeRender')?scene.onBeforeRender:null;
   const prevAfter=Object.hasOwn(scene,'onAfterRender')?scene.onAfterRender:null;
   function retire(id,b){
-    b.proxy.material.removeEventListener('dispose',b.dispose);
+    b.retired=true;b.proxy.material.removeEventListener('dispose',b.dispose);
     // Three's geometry disposer releases the current index and all attached
     // attributes. Include inactive element buffers so replacing a material
     // retires both LODs, the software stream and the light-camera buffers.
@@ -519,36 +463,105 @@ export function installAirframeBatches(root,scene,tier='software') {
     for(const mesh of b.runs||[b.proxy]){mesh.removeFromParent();mesh.geometry.dispose();}
     cache.delete(id);
   }
-  function rebuildLayout(){
-    const groups=new Map();
-    for(const [obj,record] of registry){
-      if(obj.userData.inspectionHighlighted)continue;
-      const {kind}=record,g=obj.geometry,m=obj.material;
-      record.material=m;record.geometry=g;
-      if(!compatible(obj,kind)||g.attributes.position.count*(obj.isInstancedMesh?obj.count:1)>28000)continue;
-      let format=formats.get(g);
-      if(!format){
-        format=Object.keys(g.attributes).filter(k=>k!=='inspectionMask'&&!(k==='uv'&&g.attributes.uv.itemSize===2)).sort().map(k=>k+g.attributes[k].itemSize).join(',');
-        formats.set(g,format);
+  function requestLOD(b){
+    if(b.lodRequested||!b.proxy.isMesh||b.staticIndices.length<240||b.proxy.material.displacementMap)return;
+    b.lodRequested=true;
+    const version=b.version,live=()=>cache.get(b.key)===b&&groups.get(b.key)?.version===version;
+    const g=b.proxy.geometry.attributes;
+    const slots=b.slots.map(s=>({start:s.start,end:s.start+s.count*s.source.attributes.position.count}));
+    const segments=new Uint32Array(b.segments.length*2);
+    b.segments.forEach((s,i)=>{segments[2*i]=s.start;segments[2*i+1]=s.count;});
+    pendingLOD.add(b);
+    submit('batchLOD',{url:batchLodURL,positions:g.position.array,normals:g.normal?.array,
+      uv:g.uv?.array,color:g.color?.array,colorSize:g.color?.itemSize,indices:b.staticIndices,slots,segments},
+    {canContinue:live}).then(answer=>{
+      if(!live()||!answer.indices){if(!live())stats.staleWorkerResults++;pendingLOD.delete(b);notifyWaiters();return;}
+      lodResults.set(b,()=>{
+      if(!live()){stats.staleWorkerResults++;return;}
+      for(let i=0;i<b.segments.length;i++){
+        const seg=b.segments[i],j=i*6,q=answer.bounds;
+        seg.lodStart[1]=answer.ranges[i*2];seg.lodCount[1]=answer.ranges[i*2+1];seg.lodOffset[1]=0;
+        if(seg.lodCount[1]){
+          seg.box.min.min(v.fromArray(q,j));seg.box.max.max(v.fromArray(q,j+3));
+        }
       }
-      const key=[kind==='mesh'?'m':'l',m.id,obj.receiveShadow,obj.renderOrder,format].join('|');
-      if(!groups.has(key))groups.set(key,[]);
-      groups.get(key).push(obj);
-    }
-    for(const [id,b] of cache){
-      const group=groups.get(id);
-      if(!group||b.slots.length!==group.length||b.slots.some((s,i)=>s.obj!==group[i]||s.source!==group[i].geometry))retire(id,b);
-    }
-    for(const [key,members] of groups)if(!cache.has(key)&&(members.length>1||
-        members[0].isMesh&&members[0].material.side!==T.DoubleSide&&
-        (members[0].geometry.index?.count??members[0].geometry.attributes.position.count)>1800)){
-      const b=setupBucket(members,software||geometryPolicy==='software');cache.set(key,b);batchGroup.add(b.proxy);
-      for(const slot of b.slots)Object.assign(slot,{zone:registry.get(slot.obj).zone,portal:registry.get(slot.obj).portal});
-      b.dispose=()=>{retire(key,b);dirtyLayout=true;};b.proxy.material.addEventListener('dispose',b.dispose);
-      makeSegments(b);stats.restPoseVertices+=b.proxy.geometry.attributes.position.count;
-    }
-    lists=groups;dirtyLayout=false;
+      b.lodUploadPending=true;b.offsetMask=b.altMask=null;b.levels[1]={indices:answer.indices,error:answer.error};stats.publishedLOD1++;
+      lastWork=performance.now();scene.userData.lessonApp?.invalidate();
+      });
+      if(painted&&b.commitEpoch>=painted)holdForOriginal(b.commitEpoch+1);
+      schedule();
+    });
   }
+  function* build(key){
+    const group=groups.get(key),version=group?.version,old=cache.get(key);
+    const members=group?[...group.members]:[],first=members[0];
+    if(!first||members.length===1&&!(first.isMesh&&first.material.side!==T.DoubleSide&&
+      (first.geometry.index?.count??first.geometry.attributes.position.count)>1800)){
+      if(old)retire(key,old);if(!first)groups.delete(key);return;
+    }
+    // A section can restore and release a borrowed-attribute view between
+    // two slices. Check the bucket generation before touching another slot.
+    const live=()=>groups.get(key)===group&&group.version===version;
+    function* steps(generator){
+      while(live()){
+        const step=generator.next();if(step.done)return step.value;
+        yield;
+      }
+    }
+    const b=yield* steps(setupBucket(members,software||geometryPolicy==='software'));
+    if(!b)return;
+    for(const slot of b.slots){
+      const record=registry.get(slot.obj);if(!record)return;
+      slot.zone=record.zone;slot.portal=record.portal;
+    }
+    yield* steps(makeSegments(b));
+    if(groups.get(key)!==group||version!==group.version)return;
+    const commitStarted=performance.now();
+    if(old)retire(key,old);
+    b.key=key;b.version=version;b.firstBinding=true;b.proxy.visible=false;b.commitEpoch=painted;cache.set(key,b);
+    b.dispose=()=>{if(cache.get(key)===b){retire(key,b);mark(key);schedule();}};
+    b.proxy.material.addEventListener('dispose',b.dispose);batchGroup.add(b.proxy);
+    stats.restPoseVertices+=b.proxy.geometry.attributes.position.count;stats.publishedLOD0++;
+    if(!software||geometryPolicy.startsWith('hardware'))requestLOD(b);
+    if(software)b.prepareShadow?.();
+    lastWork=performance.now();stats.lastCommitMs=lastWork-commitStarted;
+  }
+  function nextWork(){
+    if(branches.size){const [branch,request]=branches.entries().next().value;branches.delete(branch);return discover(branch,request.rebase,false,request.firstView);}
+    if(changedObjects.size){
+      const [obj,firstView]=changedObjects.entries().next().value;changedObjects.delete(obj);
+      const record=registry.get(obj);if(record)classify(obj,record,false,firstView);
+      return;
+    }
+    if(dirty.size){const key=dirty.values().next().value;dirty.delete(key);return build(key);}
+    if(painted&&lodResults.size){
+      const [b,publish]=lodResults.entries().next().value;lodResults.delete(b);
+      try{publish();}finally{pendingLOD.delete(b);}
+    }
+  }
+  function hasWork(){return !!(work||dirty.size||branches.size||changedObjects.size||(painted&&lodResults.size));}
+  function notifyWaiters(){
+    if(hasWork()||afterPaint.size)return;
+    for(let i=waiters.length-1;i>=0;i--)if(!waiters[i].lod||!pendingLOD.size)waiters.splice(i,1)[0].resolve();
+  }
+  function schedule(){if(!timer)timer=setTimeout(pump,0);}
+  function pump(){
+    timer=0;if(blockedUntil>painted)return;
+    const start=performance.now(),before=stats.publishedLOD0;
+    do{
+      work??=nextWork();
+      if(work&&work.next().done)work=null;
+    }while(hasWork()&&performance.now()-start<4);
+    stats.lastSliceMs=performance.now()-start;preparationMs+=stats.lastSliceMs;
+    if(hasWork())schedule();
+    if(painted&&(stats.publishedLOD0!==before||afterPaint.size))scene.userData.lessonApp?.invalidate();
+    notifyWaiters();
+  }
+  function waitFor(lod){
+    if(!hasWork()&&!afterPaint.size&&(!lod||!pendingLOD.size))return Promise.resolve();
+    schedule();return new Promise(resolve=>waiters.push({lod,resolve}));
+  }
+  schedule();
   const vis=new Map(),portals=new Map(),unreadable=new Set(),runBounds=new T.Box3();
   function visible(node){
     if(node===root)return root.visible;
@@ -607,9 +620,17 @@ export function installAirframeBatches(root,scene,tier='software') {
     const app=scene.userData.lessonApp,forceOpen=app?.nav?.separated||app?.engineSection?.active||app?.panels?.entries.some(p=>p.value>.001);
     vis.clear();portals.clear();stats.spatialTriangles=0;stats.outsideSlotTriangles=0;
     stats.maxSpans=stats.fullIndexBytes=stats.alternateIndexBytes=stats.coarseCPUBytes=stats.shadowIndexBytes=stats.overflowBuckets=0;
-    for(const [obj,record] of registry)if(!obj.userData.inspectionHighlighted&&
-      (record.material!==obj.material||record.geometry!==obj.geometry)){dirtyLayout=true;break;}
-    if(dirtyLayout)rebuildLayout();
+    // Binding notifications cover section/door transactions. Incrementally audit
+    // unnotified clients as well; slot identity guards below always take effect now.
+    const discoveryStart=performance.now();
+    for(let i=0;i<48;i++){
+      scan??=registry.entries();const entry=scan.next();
+      if(entry.done){scan=null;break;}
+      const [obj,r]=entry.value;
+      if(!obj.userData.inspectionHighlighted&&(obj.material!==r.material||obj.geometry!==r.geometry||obj.geometry?.index!==r.index||obj.geometry?.index?.version!==r.indexVersion))changed(obj,painted+1,true);
+    }
+    stats.lastDiscoveryMs=performance.now()-discoveryStart;
+    stats.lastBindingMs=membershipMs;membershipMs=0;
     for(const roof of roofs){
       const {obj,fine}=roof,scale=obj.matrixWorld.getMaxScaleOnAxis();
       roofCenter.copy(fine.boundingSphere.center).applyMatrix4(obj.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
@@ -631,31 +652,59 @@ export function installAirframeBatches(root,scene,tier='software') {
       const distance=camera.isOrthographicCamera?1:Math.max(.001,-roofCenter.z-g.boundingSphere.radius*scale);
       if(obj.userData.inkHeight*scale*pixelsPerWorldUnit/distance<.68)unreadable.add(obj);
     }
+    let invalidationMs=0;
     for(const b of cache.values()){
+      if(b.suspended)continue;
+      if(b.firstBinding&&blockedUntil>painted){
+        // This bucket arrived after the previous render. Its sources are
+        // still native; retain that representation through the new action.
+        const t=performance.now();waitingFirstBind=true;
+        invalidationMs+=performance.now()-t;continue;
+      }
+      const bucketStart=performance.now(),previousCharge=invalidationMs,restoreStart=restorable.length;
       const geo=b.proxy.geometry,slots=b.slots;
-      let stateChanged=!b.indexCache;
-      const freshLevels=cull&&!cpu&&!b.levels;
-      if(freshLevels)prepareLevels(b);
+      let stateChanged=!b.indexCache,bindingChanged=b.firstBinding;
+
       const mask=b.mask??=new Uint8Array(slots.length);
       for(let i=0;i<slots.length;i++){
         const slot=slots[i],obj=slot.obj;
-        let on=visible(obj)&&obj.material.visible&&!obj.userData.inspectionHighlighted&&obj.geometry===slot.source;
+        let on=visible(obj)&&obj.material===b.proxy.material&&obj.material.visible&&!obj.userData.inspectionHighlighted&&
+          obj.geometry===slot.source&&obj.geometry.index===slot.sourceIndex&&obj.geometry.index?.version===slot.indexVersion&&obj.renderOrder===b.proxy.renderOrder&&registry.get(obj)?.key===b.key;
+        if(!on&&slot.on&&!obj.userData.inspectionHighlighted&&
+            (obj.geometry!==slot.source||obj.material!==b.proxy.material||obj.geometry?.index!==slot.sourceIndex||
+             obj.geometry?.index?.version!==slot.indexVersion||obj.renderOrder!==b.proxy.renderOrder)){
+          changed(obj,painted+1,true);
+          if(b.suspended){
+            for(let j=restoreStart;j<restorable.length;j+=2)restorable[j].material=restorable[j+1];
+            restorable.length=restoreStart;break;
+          }
+          bindingChanged=true;
+        }
         if(on&&!atRest(obj,slot)){on=false;stats.rigidFallbacks++;}
         slot.originalOutside=on&&obj.frustumCulled&&!frustum.intersectsObject(obj);
         if(on)suppress(obj);
         slot.on=!!on;mask[i]=+on;if(!b.indexCache||mask[i]!==b.indexCache[i])stateChanged=true;
       }
-      if(stateChanged){
+      if(b.suspended){invalidationMs+=performance.now()-bucketStart;continue;}
+      if(stateChanged||(!cpu&&b.previousCPU)){
+        const start=bindingChanged?performance.now():0;
         let active=0;
-        for(const seg of b.segments)if(seg.slot.on){
-          seg.offset=active;b.packed.array.set(b.staticIndices.subarray(seg.start,seg.start+seg.count),active);active+=seg.count;
+        if(cpu){
+          // Software drawing and its exact shadow each have a dedicated
+          // element buffer. Do not also copy/upload a hardware-only atlas.
+          for(const slot of slots)if(slot.on)active+=slot.count*slot.indexCount;
+        }else{
+          for(const seg of b.segments)if(seg.slot.on){
+            seg.offset=active;b.packed.array.set(b.staticIndices.subarray(seg.start,seg.start+seg.count),active);active+=seg.count;
+          }
+          uploadPrefix(b.packed,active);
         }
-        uploadPrefix(b.packed,active);
         b.activeIndices=active;b.indexCache=mask.slice();
         if(b.proxy.castShadow)b.casterMask=b.indexCache.map((on,i)=>on&&Number(slots[i].obj.castShadow));
-        if(active){stats.geometryWrites++;if(!cpu||!b.planes)stats.indexUploads++;}
+        if(active){stats.geometryWrites++;if(!cpu)stats.indexUploads++;}
+        if(bindingChanged)invalidationMs+=performance.now()-start;
       }
-      let runs=0,changed=stateChanged||b.lastPolicy!==geometryPolicy,subsetChanged=false;
+      let runs=0,visibilityChanged=stateChanged||b.lastPolicy!==geometryPolicy,subsetChanged=false;
       let minDepth=Infinity;
       const d=camera.matrixWorldInverse.elements;
       for(const seg of b.segments){
@@ -663,7 +712,7 @@ export function installAirframeBatches(root,scene,tier='software') {
         const inView=slot.on&&(!cull||!slot.obj.frustumCulled||frustum.intersectsBox(seg.box));
         const on=inView&&!unreadable.has(slot.obj)&&(!cull||
           (forceOpen||geometryPolicy==='hardware-open'||apertureOpen(slot.portal,seg.box)));
-        if(seg.visible!==on){changed=true;subsetChanged=true;}seg.visible=on;
+        if(seg.visible!==on){visibilityChanged=true;subsetChanged=true;}seg.visible=on;
         if(on&&b.proxy.isMesh){stats.spatialTriangles+=seg.count/3;if(slot.originalOutside)stats.outsideSlotTriangles+=seg.count/3;}
         if(inView&&!cpu&&camera.isPerspectiveCamera){
           const box=seg.box;
@@ -680,6 +729,7 @@ export function installAirframeBatches(root,scene,tier='software') {
         // independently of which level happens to be visible to this camera.
         // Ordinary level switches and orbits can then bind the resident data.
         if(b.levels?.length>1&&b.offsetMask!==b.indexCache){
+          const measured=bindingChanged||b.lodUploadPending,t=measured?performance.now():0;
           const source=b.levels[1].indices;
           // Only a material with independently filtered labels/portals could
           // overflow the span limit. Reserve a full-sized fallback there.
@@ -694,6 +744,7 @@ export function installAirframeBatches(root,scene,tier='software') {
           uploadPrefix(b.alternate,offset);
           if(offset){stats.indexUploads++;stats.uploadIndices+=offset;}
           b.offsetMask=b.altMask=b.indexCache;b.altLevel=1;b.compacted=false;b.compactEnd=offset;
+          if(measured)invalidationMs+=performance.now()-t;b.lodUploadPending=false;
         }
         const intervals=b.intervals??=[];
         let spans=0,start=0,end=0,skippedTriangles=0,bridgedTriangles=0,hardBefore=false,outsideBefore=0;
@@ -742,7 +793,7 @@ export function installAirframeBatches(root,scene,tier='software') {
           buffer=b.alternate??=new T.BufferAttribute(new b.packed.array.constructor(b.packed.count),1);
           const changedSubset=overflow&&subsetChanged;
           if(b.altMask!==b.indexCache||b.altLevel!==level||b.compacted!==overflow||changedSubset){
-            let at=0;
+            const t=bindingChanged?performance.now():0;let at=0;
             const source=level?b.levels[1].indices:b.staticIndices;
             for(const seg of b.segments)if(overflow?seg.visible:seg.slot.on){
               const first=level?seg.lodStart[1]:seg.start,size=level?seg.lodCount[1]:seg.count;
@@ -750,6 +801,7 @@ export function installAirframeBatches(root,scene,tier='software') {
             }
             uploadPrefix(buffer,at);if(at){stats.indexUploads++;stats.uploadIndices+=at;}
             b.compactEnd=at;b.altMask=b.indexCache;b.altLevel=level;b.compacted=overflow;
+            if(bindingChanged)invalidationMs+=performance.now()-t;
           }
         }
         if(overflow){
@@ -771,34 +823,50 @@ export function installAirframeBatches(root,scene,tier='software') {
         stats.overflowBuckets+=Number(overflow);
       }
       else{
+        const t=bindingChanged?performance.now():0;
         const g=geo;g.setIndex(b.softwareIndex??=new T.BufferAttribute(new b.packed.array.constructor(b.packed.count),1));
-        if(changed){
-          const dst=b.baseIndices||g.index.array;let at=0;
+        if(visibilityChanged&&!b.planes){
+          const dst=g.index.array;let at=0;
           for(const seg of b.segments)if(seg.visible){dst.set(b.staticIndices.subarray(seg.start,seg.start+seg.count),at);at+=seg.count;}
-          b.total=at;
-          if(b.planes)cacheFacePlanes(b,dst,at);
-          else{uploadPrefix(g.index,at);g.setDrawRange(0,at);if(at)stats.uploadIndices+=at;}
+          uploadPrefix(g.index,at);g.setDrawRange(0,at);if(at){stats.indexUploads++;stats.uploadIndices+=at;}
         }
-        if(b.planes&&(changed||b.ortho!==camera.isOrthographicCamera||!b.lastEye.equals(camera.isOrthographicCamera?towardCamera:eye))){
+        if(b.planes&&(visibilityChanged||b.filteredSide!==b.proxy.material.side||b.ortho!==camera.isOrthographicCamera||!b.lastEye.equals(camera.isOrthographicCamera?towardCamera:eye))){
           const at=facingIndices(b,camera);if(at){stats.faceFilters++;stats.indexUploads++;stats.uploadIndices+=at;}
         }
         runs=g.drawRange.count>0?1:0;if(runs)b.proxy.visible=true;
+        if(bindingChanged)invalidationMs+=performance.now()-t;
       }
       for(let i=runs;i<b.runs.length;i++)b.runs[i].visible=false;
       if(!runs&&b.proxy.castShadow&&b.activeIndices){
         b.proxy.visible=true;geo.setDrawRange(0,0);
       }
-      b.lastPolicy=geometryPolicy;
+      if(b.firstBinding)invalidationMs=previousCharge+performance.now()-bucketStart;
+      b.lastPolicy=geometryPolicy;b.previousCPU=cpu;b.firstBinding=false;
     }
+    stats.lastInvalidationMs=invalidationMs;
     for(const obj of unreadable)if(obj.material!==suppressed)suppress(obj);
   };
   scene.onAfterRender=function(...args){
     for(let i=0;i<restorable.length;i+=2)restorable[i].material=restorable[i+1];
     for(const {obj,fine} of roofs)obj.geometry=fine;
+    const handoffStart=performance.now();painted++;
+    if(waitingFirstBind){waitingFirstBind=false;scene.userData.lessonApp?.invalidate();}
+    if(afterPaint.size){
+      for(const key of afterPaint)dirty.add(key);
+      afterPaint.clear();schedule();
+    }
+    if(blockedUntil&&painted>=blockedUntil||painted===1&&lodResults.size){blockedUntil=0;if(hasWork())schedule();}
+    stats.firstFrameMembershipMs=stats.lastBindingMs+stats.lastDiscoveryMs+stats.lastInvalidationMs+(performance.now()-handoffStart);
+    stats.betweenFramePreparationMs=preparationMs;preparationMs=0;
     restorable.length=0;(prevAfter||T.Scene.prototype.onAfterRender).call(this,...args);
   };
-  return {register,inletVisibility,domainCenter,setEnabled(value){enabled=!!value;batchGroup.visible=enabled;},
-    setGeometryPolicy(mode){geometryPolicy=mode;stats.geometryPolicy=mode;}};
+
+  return {register,changed,inletVisibility,domainCenter,entries:()=>cache,
+    readyLOD0:()=>waitFor(false),whenSettled:()=>waitFor(true),
+    get busy(){return !!(hasWork()||afterPaint.size||pendingLOD.size);},recentWork:()=>performance.now()-lastWork<20,
+    setEnabled(value){enabled=!!value;batchGroup.visible=enabled;},
+    setGeometryPolicy(mode){
+      geometryPolicy=mode;stats.geometryPolicy=mode;
+      if(mode.startsWith('hardware'))for(const b of cache.values())requestLOD(b);
+    }};
 }
-
-

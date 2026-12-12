@@ -17,6 +17,14 @@ function cutter(def){
 }
 
 export function partitionSkin(mesh,definitions,requireEveryCut=true){
+  const cuts=partitionSkinSteps(mesh,definitions,requireEveryCut);
+  let step;
+  do{step=cuts.next();}while(!step.done);
+  return step.value;
+}
+export function* partitionSkinSteps(mesh,definitions,requireEveryCut=true,{makeSkins=true,commitBoundary}={}){
+  // A cabin liner needs the pierced host only. Other callers retain the
+  // individual exterior plug meshes and their exact interpolated livery UVs.
   const cuts=definitions.map(cutter),g=mesh.geometry,src=g.index.array;
   const attrs=Object.entries(g.attributes).map(([key,a])=>({key,n:a.itemSize,src:a.array,extra:[]}));
   const channels=attrs.find(a=>a.key==='position');
@@ -68,6 +76,7 @@ export function partitionSkin(mesh,definitions,requireEveryCut=true){
     cells.get(j).push(cut);
   }
   for(let i=0;i<src.length;i+=3){
+    if(i&&i%900===0)yield;
     const a=src[i],b=src[i+1],c=src[i+2],side=sideOf(a,b,c),skin=sides[split?side:0];
     const x=coord(a,0),y=coord(b,0),z=coord(c,0),lo=Math.min(x,y,z),hi=Math.max(x,y,z);
     const bin=Math.floor(lo/step),end=Math.floor(hi/step);
@@ -83,7 +92,10 @@ export function partitionSkin(mesh,definitions,requireEveryCut=true){
         const next=[];
         for(const piece of pieces){
           const result=divide(piece,shape,axis);
-          if(result){append(cut.tris,result.inside);next.push(...result.outside);}
+          if(result){
+            if(makeSkins||requireEveryCut)append(cut.tris,result.inside);
+            next.push(...result.outside);
+          }
           else next.push(piece);
         }
         pieces=next;
@@ -102,6 +114,7 @@ export function partitionSkin(mesh,definitions,requireEveryCut=true){
     if(both){target.addGroup(0,parts[0].length,0);target.addGroup(parts[0].length,parts[1].length,1);}
     return both?mesh.material:split?mesh.material[parts[0].length?0:1]:mesh.material;
   }
+  if(commitBoundary)yield commitBoundary;
   assignGroups(g,sides);
   for(const {key,n,src,extra} of attrs){
     if(!extra.length)continue;
@@ -131,6 +144,7 @@ export function partitionSkin(mesh,definitions,requireEveryCut=true){
       if(requireEveryCut)throw Error('Empty fuselage aperture '+cut.def.id);
       continue;
     }
+    if(!makeSkins)continue;
     const geometry=new T.BufferGeometry(),material=writePatch(geometry,cut.tris);
     const shell=new T.Mesh(geometry,material);shell.name=cut.def.id+'-skin';
     shell.userData.inspectId=cut.def.id;shell.renderOrder=mesh.renderOrder;

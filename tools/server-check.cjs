@@ -5,6 +5,12 @@ module.exports=async ctx=>{
   const {call,run,ready,capture,folder,webRoot,offlineViewer,errors,remoteRequests}=ctx;
   const net=await fixture(webRoot),{manifest,rows}=net;
   try{
+    for(const [entry,packages] of Object.entries(manifest.pages)){
+      const startup=new Set(packages);
+      for(const key of startup)for(const dependency of manifest.packs[key].requires){
+        assert(startup.has(dependency),entry+' cannot initialize '+key+' without '+dependency);
+      }
+    }
     const {until,open,progress,overview,clickTime}=await controls(ctx,net),screenshots={};
     async function photo(name,expression){
       await until(expression,name);const file=path.join(folder,name+'.png');await capture(file);screenshots[name]=path.basename(file);

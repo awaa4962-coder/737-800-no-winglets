@@ -81,7 +81,19 @@ module.exports=async function geometry13(ctx){
     return {size:[ell.width,ell.height],photo:app.nav.photo};
   })()`);
   assert.deepEqual(init.size,[1094,828]);
-  const result={init,full:await run("geo13.draw('full',7)"),hardware:await run("geo13.draw('hardware',7)"),
+  const initialLOD=await run(`(async()=>{
+    const {app}=geo13;await app.batches.readyLOD0();
+    app.batches.setGeometryPolicy('hardware');
+    const all=[...app.batches.entries().values()];
+    if(!all.length||!all.every(b=>b.levels[0].indices===b.staticIndices&&b.levels[0].error===0))
+      throw Error('Missing exact LOD0 before asynchronous handoff');
+    const exactOnly=all.filter(b=>b.levels.length===1).length;
+    await app.batches.whenSettled();
+    return {exactOnly,coarse:all.filter(b=>b.levels.length>1).length,
+      worker:globalThis.__airframeWorkerStats.completed.batchLOD||0};
+  })()`);
+  assert(initialLOD.exactOnly>0&&initialLOD.coarse>0&&initialLOD.worker>0,JSON.stringify(initialLOD));
+  const result={init,initialLOD,full:await run("geo13.draw('full',7)"),hardware:await run("geo13.draw('hardware',7)"),
     software:await run("geo13.draw('software',7)")};
   await capture(path.join(folder,'main-well.png'));
   const compare=await run(`(()=>{
@@ -141,20 +153,66 @@ module.exports=async function geometry13(ctx){
   const click=selector=>run('document.querySelector('+JSON.stringify(selector)+').click()');
   const passage=async(name,pose)=>{
     if(pose)await run('inspection.pose('+pose.map(JSON.stringify).join(',')+')');
+    await run('geo13.app.batches.whenSettled()');
     result.passages[name]=await run('geo13.portalDiff()');
   };
   await passage('belly',[[701,752,0],[.01,-1,.02],4.3]);
   await passage('windscreen',[[20,844,0],[-.45,.3,.8],3.1]);
+  async function snapshot(region){
+    return run(`(async()=>{
+      const {app}=geo13;await app.batches.whenSettled();
+      const changing=new Set();
+      if(${JSON.stringify(region)}==='section'){
+        let shell;app.root.traverse(o=>{if(o.userData.engineSide===-1&&o.getObjectByName('nacelle'))shell=o.getObjectByName('nacelle');});
+        if(!shell)throw Error('Missing selected nacelle before section test');shell.traverse(o=>changing.add(o));
+      }else{
+        const door=app.panels.get('door-l1');
+        // The published frame handle is the common fuselage group. Only this
+        // leaf and its explicitly scoped jamb change during the L1 operation.
+        if(!door?.leaf)throw Error('Missing L1 leaf');
+        door.leaf.traverse(o=>changing.add(o));
+        app.root.traverse(o=>{if(o.userData.batchScope==='panel:door-l1')o.traverse(n=>changing.add(n));});
+      }
+      // Freeze the expected list from the BEFORE scene and the known scope
+      // of the operation. Never filter by what happens to survive afterwards.
+      geo13.saved=new Map();
+      for(const [key,b] of app.batches.entries()){
+        if(b.slots.some(s=>changing.has(s.obj)))continue;
+        geo13.saved.set(key,{proxy:b.proxy,index:b.packed,alternate:b.alternate,level:b.levels[1],
+          indices:b.levels[1]?.indices,sources:new Set(b.slots.map(s=>s.obj))});
+      }
+      return geo13.saved.size;
+    })()`);
+  }
+  async function retained(expected){
+    const checked=await run(`(async()=>{
+      const {app}=geo13;await app.batches.whenSettled();let coarse=0;
+      for(const [key,old] of geo13.saved){
+        const b=app.batches.entries().get(key);
+        if(!b||b.proxy!==old.proxy||b.packed!==old.index||b.levels[1]!==old.level||
+          b.levels[1]?.indices!==old.indices||old.alternate&&old.alternate!==b.alternate||
+          b.slots.length!==old.sources.size||b.slots.some(s=>!old.sources.has(s.obj)))
+          throw Error('Missing or replaced predeclared unaffected bucket: '+key);
+        if(old.level)coarse++;
+      }
+      return {stable:geo13.saved.size,coarse};
+    })()`);
+    assert.equal(checked.stable,expected);assert(checked.stable>10&&checked.coarse>0);return checked;
+  }
+  const doorExpected=await snapshot('door');
   await run('geo13.app.panels.set("door-l1",.5,true).then(e=>e.value)');
+  result.doorRetained=await retained(doorExpected);
   await passage('halfOpenDoor',[[106,818,64],[-.7,.08,1],5.5]);
   await run('geo13.app.panels.set("door-l1",0,true).then(e=>e.value)');
   await click('[data-mode=split]');await until('geo13.app.nav.separated');
   await passage('exploded');
   await click('[data-mode=whole]');await until('!geo13.app.nav.separated');
+  const sectionExpected=await snapshot('section');
   await click('[data-engine-side="-1"]');await until('!!geo13.app.engineSection.active');
-  await passage('section');
+  result.sectionRetained=await retained(sectionExpected);await passage('section');
   await click('#engine-close');await until('!geo13.app.engineSection.active');
   await click('[data-view=iso]');await until('geo13.app.nav.view==="iso"');
+  await run('geo13.app.batches.whenSettled()');
   result.overviewOrtho=await run('geo13.draw("software",1)');
   result.noMultiDraw=await run('!geo13.app.renderer.getContext().getExtension("WEBGL_multi_draw")');
   result.hwOverviewOrtho=await run('geo13.draw("hardware",1)');

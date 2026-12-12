@@ -66,7 +66,7 @@
   }
   // Each job prepares only code, bitmap data or asset URLs. Attaching objects
   // to the scene remains the responsibility of the explicit feature action.
-  function prewarm(route,steps,busy){
+  function prewarm(route,steps,busy,graphicsIdle){
     if(readiness)return readiness;
     warm.route=route;warm.readyMs=performance.now();viewBusy=busy||viewBusy;
     const listeners=new AbortController();
@@ -84,7 +84,13 @@
         activeWarm=null;
         item.endMs=performance.now();
       }
-      warm.status=warm.steps.some(s=>s.status==='failed')?'incomplete':'complete';
+      if(graphicsIdle){
+        const graphics=warm.graphics={startMs:performance.now()};
+        try{await graphicsIdle();graphics.status='ready';}
+        catch(error){graphics.status='failed';graphics.error=String(error.message||error);}
+        graphics.endMs=performance.now();
+      }
+      warm.status=warm.steps.some(s=>s.status==='failed')||warm.graphics?.status==='failed'?'incomplete':'complete';
       warm.endedMs=performance.now();
     })().finally(()=>listeners.abort());
     return readiness;
@@ -276,7 +282,7 @@
     return null;
   }
   window.studyModules={graphicsContext,get kind(){return manifest?'http':entry?'offline':'development';},url:name=>sources.get(name),
-    import:loadModule,assetUrl,boot,nextFrame,feature,finishFeature,during,promote,prewarm,warm,
+    import:loadModule,assetUrl,boot,nextFrame,feature,finishFeature,during,promote,prewarm,warm,firstPaint,
     assembly(f,title,detail){progress(cutoff+(100-cutoff)*f,title,detail);},
     async finish(){
       progress(100,'装配完成');await nextFrame();bar.hidden=true;signalFirstPaint();

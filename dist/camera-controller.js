@@ -62,7 +62,7 @@ export function createCameraController(app) {
   const support=framingSupport(root);
   let view='iso', selected='all', separated=false, fraction=0, verticalSpan=30, aspect=1;
   const engineMounts=assemblies.filter(part=>part.id==='engine').map(part=>part.group);
-  let previousPart=null,nearReturn=null,viewingDuct=false,registeredCore=null;
+  let previousPart=null,nearReturn=null,viewingDuct=false;
   const transit=new T.PerspectiveCamera(45,1,.03,400);
   const flightGoal=V(0,0,0),axis=V(0,0,0),orientation=new T.Quaternion();
   let ready=false,routing=false,flight=null,lastFlight={active:false,progress:1,reason:'initial'},sectionRequest=0;
@@ -149,31 +149,25 @@ export function createCameraController(app) {
   function closeSection(){
     ++sectionRequest;
     if(!engineSection.active)return;
-    engineSection.close();picker.boundsChanged();restoreNear();
+    engineSection.close();restoreNear();
     updatePart(previousPart.id);el('part-title').textContent=previousPart.title;el('part-info').textContent=previousPart.note;
     previousPart=null;invalidate();
   }
-  function openSection(mount){
+  function openSection(mount,requestedAt=performance.now()){
     const request=++sectionRequest;
-    if(app.engineSection.loaded===false){app.loadSection().then(()=>{if(request===sectionRequest)openSection(mount);});return;}
+    if(app.engineSection.loaded===false){app.loadSection().then(()=>{if(request===sectionRequest)openSection(mount,requestedAt);});return;}
 
     app.training.closeMaintenanceCowls();
     if(maintenance.closingCowls){
-      maintenance.whenCowlsClosed().then(()=>{if(request===sectionRequest)openSection(mount);});return;
+      maintenance.whenCowlsClosed().then(()=>{if(request===sectionRequest)openSection(mount,requestedAt);});return;
     }
     app.training.selectBench('model');
     if(engineSection.active===mount){closeSection();return}
     if(!engineSection.active){
       previousPart={id:selected,title:el('part-title').textContent,note:el('part-info').textContent};
     }else restoreNear();
-    engineSection.open(mount,camera);
-    const core=mount.getObjectByName('engine-study-core');
-    if(core){
-      if(registeredCore!==core){app.register(core);registeredCore=core;}
-      else app.batches?.register(core,true);
-      picker.register(core);
-    }
-    picker.boundsChanged();updatePart('engine');
+    engineSection.open(mount,camera,requestedAt);
+    updatePart('engine');
     nearCaption();
     el('part-info').textContent='剖面位于选中的翼下发动机。选取测站查看流速，或点「近看这台」观察叶排与内外涵。';
   }

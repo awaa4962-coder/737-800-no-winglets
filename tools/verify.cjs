@@ -20,8 +20,9 @@ const edgeRoot=process.env['ProgramFiles(x86)']||process.env.ProgramFiles;
 const defaultBrowser=edgeRoot?path.join(edgeRoot,'Microsoft/Edge/Application/msedge.exe'):'chromium';
 const browser = spawn(process.env.NG_VERIFY_BROWSER || defaultBrowser,
   ['--headless=new','--no-first-run','--no-default-browser-check','--disable-extensions',
-   '--disable-background-networking','--disable-component-update','--disable-sync',...(publicCheck?[]:['--no-proxy-server']),'--use-angle=swiftshader',
-   '--enable-unsafe-swiftshader','--hide-scrollbars','--disable-backgrounding-occluded-windows',
+   '--disable-background-networking','--disable-component-update','--disable-sync',...(publicCheck?[]:['--no-proxy-server']),
+   ...(process.env.NG_VERIFY_ANGLE==='d3d11'?['--use-angle=d3d11','--disable-software-rasterizer']:['--use-angle=swiftshader','--enable-unsafe-swiftshader']),
+   '--hide-scrollbars','--disable-backgrounding-occluded-windows',
    '--disable-renderer-backgrounding','--disable-background-timer-throttling',...protocolFlags,
    '--user-data-dir='+profile],
   {stdio:['ignore','ignore',process.env.NG_VERIFY_BROWSER_LOG?'inherit':'ignore',...(useSocket?[]:['pipe','pipe'])],windowsHide:true});
@@ -131,18 +132,25 @@ function cmd(method,params={},sessionId){
 // The extended inspections capture many software-rendered frames on Windows.
 // Keep per-interaction deadlines inside the suites as well as this process guard.
 const render13Tests={'--livery14':'livery14-check','--preload14':'preload14-check','--optics13':'optics13','--wing-fit13':'wing-fit13','--geometry13':'geometry13-check','--tile13':'tile13-check','--policy13':'policy13-check','--render13':'render13-scenes'};
+Object.assign(render13Tests,{'--early15':'early15-check','--stalls15':'stalls15-check','--section15':'section15-check','--paint15':'paint15-check','--doors15':'doors15-check'});
 const onlineChecks = new Set(['--server','--preload14','--production141']);
 const extendedInspection=Object.hasOwn(render13Tests,process.argv[2])||['--details','--kinematics','--training','--maintenance-photos','--animation','--server','--frame-pacing','--panels','--interior-views','--apron','--exterior-density','--ui-ux'].includes(process.argv[2]);
-const timer=setTimeout(()=>{console.error('Viewer verification timed out');process.exitCode=2;closeBrowser().catch(e=>console.error(e.message));},extendedInspection||publicCheck?720000:300000);
+// The full policy sample starts forty fresh documents and waits for both light
+// rigs on each. This watchdog covers the whole process, outside measured input.
+let processTimeout=extendedInspection||publicCheck?720000:300000;
+if(process.argv[2]==='--policy13')processTimeout=25*60*1000;
+const timer=setTimeout(()=>{console.error('Viewer verification timed out');process.exitCode=2;closeBrowser().catch(e=>console.error(e.message));},processTimeout);
+let observingPage=false;
 async function verify(){
   const {targetId}=await cmd('Target.createTarget',{url:'about:blank'});
   const {sessionId}=await cmd('Target.attachToTarget',{targetId,flatten:true});
   const call=(name,args)=>cmd(name,args,sessionId);
   await call('Runtime.enable');await call('Network.enable');await call('Page.enable');await call('Page.bringToFront');
+  observingPage=true;
   const mode=process.argv[2];
   const externalViewer=onlineChecks.has(mode)||process.argv.slice(2).some(arg=>/^https?:/.test(arg));
   if(!externalViewer)await call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
-  if(!onlineChecks.has(mode)&&!['--animation','--frame-pacing','--policy13'].includes(mode))
+  if(!onlineChecks.has(mode)&&!['--animation','--frame-pacing','--policy13','--section15','--stalls15','--early15','--doors15'].includes(mode))
     await call('Page.addScriptToEvaluateOnNewDocument',{source:'window.__NG_VERIFY__=true'});
   async function evaluate(expression){
     const r=await call('Runtime.evaluate',{expression,returnByValue:true});
@@ -659,7 +667,10 @@ verify().then(()=>{
       return;
     }
   }
-  console.error(e.message);process.exitCode=process.exitCode||1;
+  console.error(e.message);
+  for(const error of errors)console.error(error);
+  if(observingPage)console.log('Console errors:',errors.length,'HTTP(S) requests:',remoteRequests.length);
+  process.exitCode=process.exitCode||1;
 }).finally(async()=>{
   clearTimeout(timer);
   try{await closeBrowser();}catch(e){console.error(e.message);process.exitCode=process.exitCode||1;}

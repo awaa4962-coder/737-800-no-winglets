@@ -173,6 +173,8 @@ module.exports=async function panelCheck({call,run,ready,capture,folder,offlineV
   const radarInterior=await run(`(async()=>{
     const T=await import('three'),app=${q},panel=app.panels.get('radome'),name='weather-radar-and-pressure-bulkhead';
     if(app.root.getObjectByName(name))throw Error('Radar geometry allocated with radome closed');
+    const staged=await panel.intent();await staged.complete;
+    if(app.root.getObjectByName(name))throw Error('Pointer intent mounted the radar inside a closed aircraft');
     await app.panels.set('radome',1,true);
     const hardware=app.root.getObjectByName(name),drive=hardware?.getObjectByName('weather-radar-antenna-and-two-axis-drive');
     const box=new T.Box3();

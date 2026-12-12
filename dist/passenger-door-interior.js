@@ -1,10 +1,12 @@
 import * as T from 'three';
+import {freshPanelSlice} from './panel-motion.js';
 import {fitting} from './model-geometry.js';
 import {dimensions,ring} from './door-window.js';
 import {V,arc,box,oval,path,rounded,band,fill,lining,finish,placards} from './doorway-hardware.js';
 
 const seal=0x333938,alloy=0xc2c6c4,steel=0x667078,cream=0xe4e1d5;
-export function passengerDoorHardware(d,onSide,inner,frame,outline,hardware,jamb,at){
+export function* passengerDoorHardware(d,onSide,inner,frame,outline,hardware,jamb,at){
+  yield freshPanelSlice;
   const {w,h,side,type}=d,c=dimensions(d),exit=type==='exit';
   const form=fitting(inner,exit?'overwing-moulded-exit-liner':'moulded-door-liner-and-slide-bustle');
   const notices=placards(inner,'door-opening-and-slide-placards'),frameNotices=placards(frame,'illuminated-exit-and-instructions');
@@ -23,6 +25,7 @@ export function passengerDoorHardware(d,onSide,inner,frame,outline,hardware,jamb
   band(hardware,inside,nearWindow(-.3,-.3,-.15,1.56),0x626762);
   const sealLine=depth=>outline.map(p=>at((p.x-d.x)*(1-1.4/w),h/2+(p.y-d.y-h/2)*(1-1.5/h),depth));
   band(hardware,sealLine(.54),sealLine(1.55),seal);
+  yield;
   function face(dx,dy,width,height,r,depth){
     return rounded(dx,dy,width,height,r).map(([x,y])=>at(x,y,depth));
   }
@@ -37,6 +40,7 @@ export function passengerDoorHardware(d,onSide,inner,frame,outline,hardware,jamb
       jamb.pin(at(x,y-.65,3.34),at(x,y+.67,3.34),.31,.31,0x9da5a6);
       for(const dy of [-1.02,1.02])oval(jamb,at(x,dy+y,3.23),.17,.17,.10,steel);
     }
+    yield;
   }
   if(exit){
     // The top release handle sits in a dark finger pocket with a rolled
@@ -64,6 +68,7 @@ export function passengerDoorHardware(d,onSide,inner,frame,outline,hardware,jamb
     path(hardware,arc(7,t=>at(gx+.72*Math.cos(t*1.8+.2),gy+.44+.72*Math.sin(t*1.8+.2),8.63)),.105,0x658454);
     hardware.pin(at(gx-.32,gy+.10,8.64),at(gx+.42,gy+.96,8.64),.10,.07,0x343d3a);
     plaque('CHECK PRESSURE',at(gx,gy-1.28,8.26),3.0,.57);
+    yield;
     const hy=h*.495;
     const pocket=face(0,hy,w*.47,2.8,1.0,2.34);
     fill(hardware,pocket,at(0,hy,2.32),0x747977);
@@ -101,22 +106,43 @@ export function passengerDoorHardware(d,onSide,inner,frame,outline,hardware,jamb
     frameNotices.add('EXIT  •  SALIDA',at(0,h+2.1,3.65),right,up,11,1.7);
   }
   const moulding=finish(form,lining);
+  yield moulding;
   if(curvedNotices.length){
     // Project onto the actual tessellated surface (the orange fabric flag sits
     // ahead of the moulding). Work in leaf coordinates even if the door moved
     // while this lazy module was being fetched. 0.1 drawing inch = 2.54 mm.
-    const localSurface=new T.Mesh(moulding.geometry,lining);
-    const ray=new T.Raycaster(),towardSkin=V(0,0,side);
+    const g=moulding.geometry,pos=g.attributes.position,index=g.index;
+    const ray=new T.Ray(),a=V(),b=V(),c=V(),hit=V(),normal=V(),target=V();
+    const towardSkin=V(0,0,side);ray.direction.copy(towardSkin);
     for(const [text,width,height,baseline] of curvedNotices){
+      // All rays are parallel to Z. Reject triangles outside this label's
+      // projected UV footprint once, then intersect the original faces exactly.
+      const candidates=[],cy=d.y+baseline(0),xmin=d.x-width/2,xmax=d.x+width/2;
+      const ymin=cy-height/2-.5,ymax=cy+height/2+.5;
+      for(let i=0;i<(index?.count??pos.count);i+=3){
+        const ia=index?index.getX(i):i,ib=index?index.getX(i+1):i+1,ic=index?index.getX(i+2):i+2;
+        const ax=pos.getX(ia),bx=pos.getX(ib),cx=pos.getX(ic);
+        if(Math.max(ax,bx,cx)<xmin||Math.min(ax,bx,cx)>xmax)continue;
+        const ay=pos.getY(ia),by=pos.getY(ib),vy=pos.getY(ic);
+        if(Math.max(ay,by,vy)>=ymin&&Math.min(ay,by,vy)<=ymax)candidates.push(ia,ib,ic);
+      }
+      yield;
       notices.add(text,null,right,up,width,height,(u,v)=>{
-        const dx=-side*u;ray.set(at(dx,baseline(dx)+v,20),towardSkin);
-        const hit=ray.intersectObject(localSurface,false)[0];
-        if(!hit)throw Error('Missing door liner underneath '+d.id+' '+text);
-        const n=hit.face.normal.clone();
-        if(n.dot(towardSkin)>0)n.negate();
-        return hit.point.addScaledVector(n,.1);
+        const dx=-side*u;ray.origin.copy(at(dx,baseline(dx)+v,20));
+        let nearest=Infinity;
+        for(let i=0;i<candidates.length;i+=3){
+          a.fromBufferAttribute(pos,candidates[i]);b.fromBufferAttribute(pos,candidates[i+1]);c.fromBufferAttribute(pos,candidates[i+2]);
+          if(!ray.intersectTriangle(a,b,c,false,hit))continue;
+          const distance=side*(hit.z-ray.origin.z);
+          if(distance>=nearest)continue;
+          nearest=distance;T.Triangle.getNormal(a,b,c,normal);
+          if(normal.dot(towardSkin)>0)normal.negate();
+          target.copy(hit).addScaledVector(normal,.1);
+        }
+        if(nearest===Infinity)throw Error('Missing door liner underneath '+d.id+' '+text);
+        return target;
       });
     }
   }
-  notices.build();frameNotices.build();
+  yield notices.build();yield frameNotices.build();
 }

@@ -70,14 +70,17 @@ function sectionLookup(){
   const tex=new T.DataTexture(rgba,count,1,T.RGBAFormat,T.UnsignedByteType);
   tex.minFilter=tex.magFilter=T.LinearFilter;tex.needsUpdate=true;tex.name='CAD hull section heights';return tex;
 }
-function paintSet(root,name,maxTextureSize,prepared) {
+function paintSet(root,name,maxTextureSize,prepared,display) {
   const detailCanvas=document.createElement('canvas');detailCanvas.width=detailCanvas.height=1;
   const detail=new T.CanvasTexture(detailCanvas);detail.colorSpace=T.SRGBColorSpace;detail.anisotropy=8;
   const region={value:new T.Vector4()},enabled=sides.map(()=>({value:0}));
   const preview=sides.map(()=>detailTexture(Math.min(1024,maxTextureSize),Math.ceil(Math.min(1024,maxTextureSize)*448/1552),()=>{}));
   const lookup=sectionLookup(),cpu=new Map(),hd={value:0};
-  let epoch=0,atlas=null,underlay=null,pending=null;
-  const state={name,quality:'preview',generation:0,disposed:0,body:null,fin:null};
+  let epoch=0,atlas=null,underlay=null,pending=null,staging=null;
+  const state={name,quality:'preview',generation:0,disposed:0,body:null,fin:null,stagingBytes:0,peakStagingBytes:0,uploads:[]};
+  const upload=(kind,fn)=>display?display.scheduleUpload(kind,fn):new Promise((resolve,reject)=>requestAnimationFrame(()=>{
+    try{resolve(fn());}catch(error){reject(error);}
+  }));
   function materialFor(side,fin){
     const idx=side===1?0:1,mat=enamel();mat.map=preview[idx];mat.alphaTest=.52;
     mat.name=(fin?'fin':'body')+'-livery-'+(idx?'starboard':'port');
@@ -111,12 +114,13 @@ function paintSet(root,name,maxTextureSize,prepared) {
     return mat;
   }
   const materials=sides.map(s=>materialFor(s,false)),fin=sides.map(s=>materialFor(s,true));
-  const chart=adaptiveChart({root,bounds:paintBounds,maxTextureSize,texture:detail,canvas:detailCanvas,region,enabled,materials:[...materials,...fin],
+  const chart=adaptiveChart({root,bounds:paintBounds,maxTextureSize,texture:detail,canvas:detailCanvas,region,enabled,upload,materials:[...materials,...fin],
     input(job,width,height){return {name,side:job.side,width,height,table:cad.body,url:liveryWorkerURL(),marks:marks.marksURL,
       bounds:{left:job.left,right:job.left+job.width,bottom:job.bottom,top:job.bottom+job.height},
       artwork:underlay?.[job.side===1?'port':'starboard'],fin:underlay?.fin,
       ink:airframeInkURL,fuselage:inkURL,power:serviceLocations['external-power'],probe:job.probe};}});
   const engine=enamel(),belly=enamel();belly.alphaTest=.3;
+  engine.userData.optionalLiveryMap=belly.userData.optionalLiveryMap=true;
   belly.polygonOffset=true;belly.polygonOffsetFactor=-2;belly.polygonOffsetUnits=-2;
   function accents(next){
     if(next==='jinbei'&&hasFish()){
@@ -132,9 +136,23 @@ function paintSet(root,name,maxTextureSize,prepared) {
     belly.visible=next==='jinbei'&&Boolean(belly.map);
   }
   const info=tex=>({width:tex.image.width,height:tex.image.height,uuid:tex.uuid});
+  function retire(next){
+    const job=cpu.get(next);
+    if(!job)return;
+    cpu.delete(next);
+    job.then(art=>{
+      for(const image of [art.body,art.fin,art.port,art.starboard])image.close?.();
+    },()=>{});
+  }
+  function dropStage(){
+    if(!staging)return;
+    for(const map of Object.values(staging))map.dispose();
+    staging=null;state.stagingBytes=0;
+  }
   function showPreview(next,images){
+    dropStage();
     if(atlas){
-      for(const map of [atlas.body,atlas.fin]){map.dispose();map.image.width=map.image.height=1;state.disposed++;}
+      for(const map of [atlas.body,atlas.fin]){map.dispose();state.disposed++;}
       atlas=null;
     }
     hd.value=0;underlay=null;
@@ -152,9 +170,14 @@ function paintSet(root,name,maxTextureSize,prepared) {
         const bake=(part,width,height)=>submit('liveryAtlas',{part,width,height,name:next,art:raw[part],table:cad.body,
           url:liveryWorkerURL(),marks:marks.marksURL,ink:airframeInkURL,fuselage:inkURL,power:serviceLocations['external-power']});
         const width=Math.min(4096,maxTextureSize),tail=Math.min(1024,maxTextureSize);
-        const [body,fin]=await Promise.all([bake('body',width,width/4),bake('fin',tail,tail)]);
+        const results=await Promise.allSettled([bake('body',width,width/4),bake('fin',tail,tail)]);
+        if(results.some(r=>r.status==='rejected')){
+          for(const r of results)if(r.status==='fulfilled')for(const image of Object.values(r.value))image.close?.();
+          throw results.find(r=>r.status==='rejected').reason;
+        }
+        const [body,fin]=results.map(r=>r.value);
         return {body:body.bitmap,fin:fin.bitmap,port:body.port,starboard:body.starboard,finArt:raw.fin};
-      }).catch(error=>{cpu.delete(next);throw error;});cpu.set(next,job);
+      }).catch(error=>{if(cpu.get(next)===job)cpu.delete(next);throw error;});cpu.set(next,job);
     }
     return cpu.get(next);
   }
@@ -162,24 +185,40 @@ function paintSet(root,name,maxTextureSize,prepared) {
     if(next!==name||next==='plain'||atlas)return Promise.resolve(state);
     if(pending)return pending;
     const generation=epoch;
-    pending=compose(next).then(art=>{
+    pending=compose(next).then(async art=>{
       if(generation!==epoch||name!==next)return state;
-      const texture=bitmap=>detailTexture(bitmap.width,bitmap.height,c=>c.drawImage(bitmap,0,0));
-      atlas={body:texture(art.body),fin:texture(art.fin)};
-      // Drop the preview allocations before Three submits either HD map.
-      for(const t of preview)t.dispose();
+      const pair=staging={};state.uploads=[];chart.suspend();
+      for(const role of ['body','fin']){
+        await upload('hd',frame=>{
+          if(staging!==pair||generation!==epoch)return;
+          const image=art[role],map=pair[role]=new T.Texture(image);
+          map.flipY=!(typeof ImageBitmap==='function'&&image instanceof ImageBitmap);
+          map.colorSpace=T.SRGBColorSpace;map.anisotropy=8;map.needsUpdate=true;
+          display?.renderer.initTexture(map);
+          state.stagingBytes+=image.width*image.height*4;
+          state.peakStagingBytes=Math.max(state.peakStagingBytes,state.stagingBytes);
+          state.uploads.push({role,frame,bytes:state.stagingBytes});
+        });
+        if(staging!==pair||generation!==epoch)return state;
+      }
+      atlas=pair;staging=null;state.stagingBytes=0;
       for(const m of materials)m.map=atlas.body;
       for(const m of fin)m.map=atlas.fin;
+      for(const t of preview)t.dispose();
       underlay={port:art.port,starboard:art.starboard,fin:art.finArt};hd.value=1;
       accents(next);chart.refine();
       Object.assign(state,{quality:'hd',body:info(atlas.body),fin:info(atlas.fin)});
       return state;
-    }).finally(()=>{if(generation===epoch)pending=null;});
+    }).catch(error=>{if(generation===epoch){dropStage();retire(next);chart.refine();}throw error;})
+      .finally(()=>{if(generation===epoch)pending=null;});
     return pending;
   }
   showPreview(name,prepared);
   return {materials,fin,engine,belly,chart,state,promote,prewarm:compose,change(next,images){
-    if(next===name)return;name=next;epoch++;pending=null;chart.reset();showPreview(next,images);
+    if(next===name)return;
+    retire(name);
+    if(next==='plain')for(const key of cpu.keys())retire(key);
+    name=next;epoch++;pending=null;chart.reset();showPreview(next,images);
   }};
 }
 
@@ -769,11 +808,11 @@ export const parts={
   tail:{label:'尾翼',en:'EMPENNAGE',ata:'55',note:'垂尾背鳍向前平顺接入机身，水平尾翼向后伸出尾锥。垂尾从侧视图取形，平尾用俯视图限定展长与后掠。',focus:[15.8,7,0],size:15},
   gear:{label:'起落架',en:'LANDING GEAR',ata:'32',note:'轮胎、轮辋、双轮中心距及轴距按波音轮迹图取值。剪式连杆、舱内管路和支架依据实拍重建，细部尺寸为近似值。',focus:[-.1,1.28,2.86],size:5}
 };
-export function aircraft(livery='plain',maxTextureSize=4096,prepared){
+export function aircraft(livery='plain',maxTextureSize=4096,prepared,display){
   const root=new T.Group();root.scale.setScalar(.0254);root.position.set(-708.5*.0254,-694.75*.0254,0);
   const assemblies=[],panelEntries=[];
   const register=entry=>panelEntries.push(entry);
-  const paint=paintSet(root,livery,maxTextureSize,prepared),surfaces=buildSurfaces();
+  const paint=paintSet(root,livery,maxTextureSize,prepared,display),surfaces=buildSurfaces();
   const wingMarkings=[];
   // JA05RK's last port window is one frame forward of the CAD baseline.
   const lastPortWindow=new T.Group();

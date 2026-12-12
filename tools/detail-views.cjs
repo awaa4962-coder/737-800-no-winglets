@@ -56,6 +56,7 @@ module.exports=async function detailViews({mode,run,capture,folder,call}){
   const center=[555,758.5,-191.5],engineDir=[-.19,.45,-1];
   if(mode==='--profile'){
     const inventory=()=>run('('+require('./performance-inventory.cjs').toString()+')()');
+    const waitForBatches=()=>run('inspection.scene.userData.lessonApp.batches?.whenSettled?.().then(()=>true)');
     const timedButton=s=>run(`new Promise(resolve=>{
       const {scene,renderer}=inspection,old=scene.onAfterRender,begin=performance.now();
       const own=Object.hasOwn(scene,'onAfterRender');let handlerMs;
@@ -76,17 +77,19 @@ module.exports=async function detailViews({mode,run,capture,folder,call}){
       document.querySelector(${JSON.stringify(s)}).click();handlerMs=performance.now()-begin;
     })`);
     const interactive=await run("(()=>{const nav=performance.getEntriesByType('navigation')[0],ready=performance.getEntriesByName('ng-first-ready')[0];return {domInteractiveMs:nav.domInteractive,readyFromNavigationMs:ready.startTime,domToCanvasMs:ready.startTime-nav.domInteractive}})()");
-    await pose([704,814,0],[-.83,.48,1],59);await settle();
+    await pose([704,814,0],[-.83,.48,1],59);await waitForBatches();await settle();
     const overview=await run('('+sampleFrames.toString()+')()');
     overview.inventory=await inventory();
     if(process.env.NG_PROFILE_ABLATE_WING)overview.wingDiagnostic=await run('('+wingCost.toString()+')('+sampleFrames.toString()+')');
     await pose(center,engineDir,6.7);await press('[data-engine-side="-1"]');
-    await until('!!inspection.core()');await pose(center,engineDir,6.7);await settle();
+    await until('!!inspection.core()');await pose(center,engineDir,6.7);
+    await until('inspection.scene.userData.lessonApp.engineSection.stats?.settled ?? true');
+    await waitForBatches();await settle();
     const cut=await run('('+sampleFrames.toString()+')()');
     cut.inventory=await inventory();
     if(process.env.NG_PROFILE_ABLATE_WING)cut.wingDiagnostic=await run('('+wingCost.toString()+')('+sampleFrames.toString()+')');
     await press('#engine-close');const firstCowl=await timedButton('[data-cowl="-1"]');await settle();
-    await pose([517,742,-160],[.12,-.50,.85],1.10);await settle();
+    await pose([517,742,-160],[.12,-.50,.85],1.10);await waitForBatches();await settle();
     const accessories=await run('('+sampleFrames.toString()+')()');
     await press('#training-reset');const firstFuel=await timedButton('#fuel-open');await settle();
     await pose([687,805,-303],[-.25,-.93,-.42],1.72);await settle();

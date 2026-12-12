@@ -64,6 +64,45 @@ async function harness(){
   // from interleaving another camera during an asynchronous measurement.
   const sample=app.updateAdaptivePaint;
   app.updateAdaptivePaint=()=>{};
+  // Coalescing requests in the current task need not create a bitmap. Change
+  // the view only after a real worker has accepted this specific tile and
+  // witness close() on the very ImageBitmap returned by that worker.
+  function cancelDispatchedTile(start,replace){
+    return new Promise((resolve,reject)=>{
+      const post=Worker.prototype.postMessage,close=ImageBitmap.prototype.close;
+      let worker,bitmap;
+      const closed=new WeakSet();
+      function verifyClose(){
+        if(!bitmap||!closed.has(bitmap))return;
+        const released=bitmap.width===0&&bitmap.height===0;restore();
+        if(released)resolve(1);else reject(Error('Closed stale tile still has pixel storage'));
+      }
+      // A browser may drain the pool listener's resolved promise before
+      // invoking our listener. Join the two observations by object identity.
+      function receive(e){bitmap=e.data?.value?.bitmap;verifyClose();}
+      function restore(){
+        clearTimeout(timer);Worker.prototype.postMessage=post;ImageBitmap.prototype.close=close;
+        worker?.removeEventListener('message',receive,true);
+      }
+      function fail(error){restore();reject(error);}
+      const timer=setTimeout(()=>fail(Error('Dispatched stale tile was not closed')),6000);
+      Worker.prototype.postMessage=function(message,...args){
+        const result=post.call(this,message,...args);
+        if(message?.kind==='liveryTile'&&!worker){
+          worker=this;Worker.prototype.postMessage=post;
+          worker.addEventListener('message',receive,{capture:true,once:true});
+          queueMicrotask(()=>{try{replace();}catch(e){fail(e);}});
+        }
+        return result;
+      };
+      ImageBitmap.prototype.close=function(){
+        const result=close.call(this);
+        closed.add(this);verifyClose();
+        return result;
+      };
+      try{start();}catch(e){fail(e);}
+    });
+  }
   async function waitActive(expectedSide,width,pixels){
     for(let n=0;n<190;n++){
       const q=clip.state;
@@ -74,7 +113,7 @@ async function harness(){
     throw Error('Tile did not settle '+JSON.stringify({expectedSide,width,state:clip.state,stats:clip.stats}));
   }
   function shots(cam){app.renderer.render(app.scene,cam);}
-  window.tileTest={app,clip,view,camera,waitActive,draw:shots,
+  window.tileTest={app,clip,view,camera,waitActive,cancelDispatchedTile,draw:shots,
     sample:(cam,moving=false)=>sample(cam,view,{...options,moving}),
     restore:()=>{app.updateAdaptivePaint=sample;clip.reset();app.invalidate();}};
 }
@@ -131,23 +170,27 @@ module.exports=async function({call,run,ready,offlineViewer,capture,folder}){
       }
       const close=t.camera(202,820,1,18,true);t.sample(close);
       const before=t.clip.state.level;await new Promise(r=>setTimeout(r,175));t.sample(close);await t.waitActive(1,36);
-      const old=t.clip.stats.discarded;
-      for(let i=0;i<16;i++)t.sample(t.camera(132+i*3,820,i%2?1:-1,25,true),true);
-      const final=t.camera(222,818,-1,22,false);t.sample(final);
+      const old=t.clip.stats.discarded,final=t.camera(222,818,-1,22,false);
+      const staleClosed=await t.cancelDispatchedTile(()=>t.sample(t.camera(132,820,-1,25,true),true),()=>{
+        for(let i=0;i<16;i++)t.sample(t.camera(132+i*3,820,i%2?1:-1,25,true),true);
+        t.sample(final);
+      });
       const job=await t.waitActive(-1,36);t.draw(final);
-      return {levels,beforeShrink:before,staleClosed:t.clip.stats.discarded-old,last:job.side,
+      return {levels,beforeShrink:before,staleClosed,staleDiscarded:t.clip.stats.discarded-old,last:job.side,
         mainThreadDraws:t.clip.stats.localCommits-base,stats:{...t.clip.stats},pool:globalThis.__airframeWorkerStats,workers:globalThis.__airframeWorkerStats.completed.liveryTile||0};})()`);
     assert.deepEqual(report.switches.levels,[36,54,81,120,180,240]);assert(report.switches.beforeShrink>0);
-    assert(report.switches.staleClosed>0);assert.equal(report.switches.last,-1);assert.equal(report.switches.mainThreadDraws,0,JSON.stringify(report.switches.pool));
+    assert(report.switches.staleClosed>0);assert(report.switches.staleDiscarded>0);assert.equal(report.switches.last,-1);assert.equal(report.switches.mainThreadDraws,0,JSON.stringify(report.switches.pool));
     assert.equal(report.switches.stats.maxInFlight,1);assert(report.switches.workers>=6);
     report.paintChanges=await run(`(async()=>{
       const t=tileTest,e=t.clip.state.epoch,d=t.clip.stats.discarded;
-      t.sample(t.camera(170,820,1,20,true));
-      document.querySelector('[data-livery=peacock]').click();
-      const clearedOnPaint=t.clip.state.active===0;
-      t.sample(t.camera(270,820,-1,20,true));
-      document.querySelector('[data-livery=plain]').click();
-      t.sample(t.camera(218,820,1,21,true));
+      let clearedOnPaint;
+      await t.cancelDispatchedTile(()=>t.sample(t.camera(170,820,1,20,true)),()=>{
+        document.querySelector('[data-livery=peacock]').click();
+        clearedOnPaint=t.clip.state.active===0;
+        t.sample(t.camera(270,820,-1,20,true));
+        document.querySelector('[data-livery=plain]').click();
+        t.sample(t.camera(218,820,1,21,true));
+      });
       const active=await t.waitActive(1,36);
       return {livery:t.app.livery,epochChanges:t.clip.state.epoch-e,current:active.epoch===t.clip.state.epoch,
         clearedOnPaint,staleDiscarded:t.clip.stats.discarded-d,side:active.side};

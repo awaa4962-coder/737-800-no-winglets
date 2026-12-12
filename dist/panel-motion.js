@@ -1,5 +1,48 @@
 import {travel} from './motion.js';
 
+// All open doorways share the same frame allowance, including a region-wide
+// command. Geometry generators yield at seats, hardware rows or mesh joins.
+// The following merge and synchronous scene registration need a fresh frame.
+export const freshPanelSlice=Symbol('fresh panel slice');
+const pendingSteps=[];
+let scheduled=false;
+function runSlices(){
+  scheduled=false;
+  const until=performance.now()+4;
+  let used=false;
+  while(pendingSteps.length){
+    const work=pendingSteps[0],now=performance.now();
+    if(used&&(work.fresh||now+work.reserve>=until))break;
+    pendingSteps.shift();
+    if(!work.step())pendingSteps.push(work);
+    // Count the CPU cost of both geometry and its synchronous renderer/picker
+    // registration. Peak estimates decay as a generator passes a costly stage.
+    work.reserve=Math.max(.35,work.reserve*.85,performance.now()-now);
+    used=true;
+  }
+  if(pendingSteps.length)scheduleSlice();
+}
+function scheduleSlice(){
+  if(scheduled)return;
+  scheduled=true;
+  requestAnimationFrame(()=>setTimeout(runSlices,0));
+}
+export function panelWork(iterator,instant,emit){
+  return new Promise((resolve,reject)=>{
+    const work={reserve:.35,fresh:false,step(){
+      try{
+        const result=iterator.next();
+        work.fresh=result.value===freshPanelSlice;
+        if(result.done)resolve(result.value);
+        else if(result.value&&!work.fresh)emit?.(result.value);
+        return result.done;
+      }catch(error){reject(error);return true;}
+    }};
+    if(instant){while(!work.step()){}}
+    else{pendingSteps.push(work);scheduleSlice();}
+  });
+}
+
 // A door owns one rigid-body pose. Its interior can arrive asynchronously,
 // including after the user has already closed it or requested another pose.
 export function makePanelController(descriptors) {
@@ -10,6 +53,7 @@ export function makePanelController(descriptors) {
     const motion = travel(0, spec.duration ?? .72);
     const record = {spec, motion, ready: false, loading: null, request: 0, wanted: 0};
     const entry = {...spec,
+      get detailReady(){return Boolean(record.detailReady);},
       get value() { return spec.read ? Number(spec.read()) : motion.value; },
       get target() { return spec.command && spec.target ? Number(spec.target()) : record.wanted; }
     };
@@ -21,14 +65,18 @@ export function makePanelController(descriptors) {
   function notify(branch) {
     if (branch?.isObject3D) for (const fn of listeners) fn(branch);
   }
-  function prepare(record) {
+  function prepare(record, instant) {
     if (record.ready || !record.spec.ensure) return;
     if (record.loading) return record.loading;
     const finished = result => {
-      for (const branch of Array.isArray(result) ? result : [result]) notify(branch);
+      const branches=result?.branches||result;
+      for (const branch of Array.isArray(branches) ? branches : [branches]) notify(branch);
       record.ready = true;
+      record.detailReady=!result?.complete;
+      record.detail=result?.complete?.then(()=>{record.detailReady=true;});
+      if(record.detail)record.detail.catch(()=>{record.ready=false;});
     };
-    const result = record.spec.ensure();
+    const result = record.spec.ensure(instant,instant?undefined:notify);
     if (!result?.then) return finished(result);
     record.loading = Promise.resolve(result).then(finished).finally(() => { record.loading = null; });
     return record.loading;
@@ -43,8 +91,9 @@ export function makePanelController(descriptors) {
     record.wanted = to;
     if (to > 0) {
       try {
-        const loading = prepare(record);
+        const loading = prepare(record,instant);
         if (loading) await loading;
+        if (instant && record.detail) await record.detail;
       } catch (error) {
         if (ticket === record.request) record.wanted = record.entry.value;
         throw error;
@@ -55,6 +104,7 @@ export function makePanelController(descriptors) {
     if (spec.command) await spec.command(to, instant);
     else {
       const before = motion.value;
+      record.fromClosed=before===0&&to>0;
       motion.set(to, instant);
       if (instant && before !== to) {
         spec.pose(to);
@@ -65,6 +115,15 @@ export function makePanelController(descriptors) {
       else active.delete(record);
     }
     return record.entry;
+  }
+  function closedShadowFits(){
+    let moving=false;
+    for(const record of active){
+      if(!record.spec.large)continue;
+      moving=true;
+      if(!record.fromClosed||!record.spec.shadowTravel||record.spec.shadowTravel(record.motion.value)>.45)return false;
+    }
+    return moving;
   }
   function advance(dt, instant) {
     let changed = pendingDraw, largeChanged = pendingShadow, largeMoving = false;
@@ -82,6 +141,6 @@ export function makePanelController(descriptors) {
       active: active.size > 0, largeMoving, largeChanged};
   }
   return {entries: records.map(r => r.entry), get: id => byId.get(id)?.entry,
-    set, advance, setInterlock(fn){interlock=fn;}, reset: (instant = false) => Promise.all(records.map(r => set(r.spec.id, false, instant))),
+    set, advance, closedShadowFits, setInterlock(fn){interlock=fn;}, reset: (instant = false) => Promise.all(records.map(r => set(r.spec.id, false, instant))),
     onBuild(fn) { listeners.add(fn); return () => listeners.delete(fn); }};
 }

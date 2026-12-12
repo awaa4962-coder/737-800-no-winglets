@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {freshPanelSlice} from './panel-motion.js';
 import {fitting} from './model-geometry.js';
 import {V,arc,box,oval,path,lining,light,vinyl,finish,placards} from './doorway-hardware.js';
 
@@ -7,7 +8,7 @@ function tieRing(f,p,r=.75){
   const points=arc(12,t=>p.clone().add(V(r*Math.cos(t*Math.PI*2),.22+r*.46*Math.sin(t*Math.PI*2),r*.64*Math.sin(t*Math.PI*2))));
   path(f,points,.13,alloy);
 }
-export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
+export function* cargoHold(d,onSide,at,frame,door,hinge,posePoint){
   const {x,y,w,h,side}=d,a=-w/2,b=w/2,top=y+h+9.2,floor=y-.94;
   const front=x<610,start=x-(front?83:90),end=x+(front?120:86);
   const f=fitting(frame,'curved-fire-liner-and-decompression-grilles');
@@ -31,6 +32,7 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
       const xs=arc(Math.max(3,Math.ceil((x1-x0)/15)),t=>T.MathUtils.lerp(x0,x1,t));
       f.skin(xs.map(xx=>cross(xx,s)),0xd7d5c8);
       for(let j=0;j<xs.length-1;j+=2){
+        yield;
         const xx=xs[j]+.45;
         f.skin([cross(xx-.25,s),cross(xx+.25,s)],seam);
         for(const yy of [floor+3, floor+13,top-11,top-4]){
@@ -57,6 +59,7 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
         f.skin([[atVent(-6.35,dy-.11,2.26),atVent(6.35,dy-.11,2.26)],
           [atVent(-6.35,dy+.11,2.32),atVent(6.35,dy+.11,2.32)]],0xa1a69c);
       }
+      yield;
       for(let j=-5.7;j<6;j+=1.4)path(f,[atVent(j,-2.26,2.35),atVent(j,2.26,2.35)],.075,0x838e88);
     }
     const loc=wall(x,printHeight,s,2.17);
@@ -75,11 +78,13 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
     floorParts.skin(long.map(xx=>[V(xx,floor+lift(xx)+.09,z-.56),V(xx,floor+lift(xx)+.09,z+.56)]),0x626c6d);
     for(const dz of [-.55,.55])floorParts.skin(long.map(xx=>[V(xx,floor+lift(xx)+.17,z+dz-.10),V(xx,floor+lift(xx)+.17,z+dz+.10)]),alloy);
     for(let xx=start+8;xx<end-2;xx+=14){
+      yield;
       box(floorParts,V(xx,floor+lift(xx)+.16,z),1.9,.17,1.14,track);
       tieRing(floorParts,V(xx,floor+lift(xx)+.24,z),.56);
     }
   }
   for(const xx of long.filter((_,i)=>i%2===1)){
+    yield;
     const left=wall(xx,top,-1),right=wall(xx,top,1);
     box(f,V(xx,top-.10,0),.24,.16,right.z-left.z,seam);
     const z=xx>x+32?9:-9;
@@ -94,6 +99,7 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
     const detector=V(xx+6,top-.3,z);
     f.pin(detector,detector.clone().add(V(0,-.64,0)),1.55,1.20,0xcacabe);
     for(let i=0;i<9;i++){
+      if(i===4)yield;
       const a=i*2*Math.PI/9;
       oval(f,detector.clone().add(V(.96*Math.cos(a),-.58,.96*Math.sin(a))),.19,.16,.19,0x686e68);
     }
@@ -102,6 +108,7 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
   // follows the same plug transform as its roller at every opening fraction.
   const guide=fitting(frame,'curved-c-channel-and-counterbalance-brackets');
   for(const sense of [-1,1]){
+    yield;
     const dx=sense*(w/2+1.72),roller=at(dx,h-.69,3.48);
     const locus=arc(24,t=>posePoint(roller,t));
     const rail=(inward,height)=>locus.map(p=>p.clone().add(V(sense*inward,height,0)));
@@ -111,6 +118,7 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
     }
     guide.skin([rail(.88,-.86),rail(.88,.86)],0x92a0a4);
     for(const t of [0,.32,.66,1]){
+      yield;
       const p=posePoint(roller,t).add(V(sense*1.23,0,0));
       box(guide,p,1.35,2.30,1.2,track);oval(guide,p.clone().add(V(sense*.69,0,0)),.19,.48,.48,alloy);
     }
@@ -122,9 +130,13 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
   guide.pin(V(x+a-2.8,rodY,rodZ),V(x+b+2.8,rodY,rodZ),.50,.50,track);
   for(const sense of [-1,1]){
     const xx=x+sense*(w*.32);
-    path(guide,arc(56,t=>{
+    yield;
+    const coil=arc(56,t=>{
       const a=t*14*Math.PI;return V(xx+(t-.5)*6.9,rodY+.83*Math.sin(a),rodZ+.83*Math.cos(a));
-    }),.18,0x8c7967);
+    });
+    for(let i=1;i<coil.length;i+=8){
+      path(guide,coil.slice(i-1,i+8),.18,0x8c7967);yield;
+    }
     box(guide,V(x+sense*(w/2+2.6),rodY+1.2,rodZ),1.1,2.7,2.5,alloy);
   }
   // Threshold rails are inset into the floor. Only the roller crowns project.
@@ -154,6 +166,7 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
   for(const u of [0,1]){
     const s=u===0?-1:1;
     for(const v of [.02,.48,.97]){
+      yield;
       const p=point(u,v);
       const lug=p.clone().add(V(s*3.2,-.35,0));
       box(guide,lug.clone().add(V(s*.85,0,0)),1.1,2.1,1.8,track);
@@ -182,7 +195,8 @@ export function cargoHold(d,onSide,at,frame,door,hinge,posePoint){
     box(door,at(dx,3,1.82),2.1,3.4,1.08,track);
     door.pin(at(dx,3.4,2.65),at(dx+(dx<0?2:-2),4.55,2.94),.32,.44,alloy);
   }
-  finish(f,lining);floorParts.build();guide.build();finish(web,vinyl);finish(lamps,light);signs.build();
+  yield freshPanelSlice;
+  yield finish(f,lining);yield floorParts.build();yield guide.build();yield finish(web,vinyl);yield finish(lamps,light);yield signs.build();
   // Cable from each balance drum to the door clevis winds in as the plug parks.
   const cableMat=new T.MeshStandardMaterial({color:0x6d7475,metalness:.70,roughness:.48});
   return [-1,1].map(s=>{

@@ -95,7 +95,7 @@ function observe(){
   });
   q.snapshot=()=>{
     if(!q.scene)return null;
-    const a=q.scene.userData.lessonApp,ids=[];q.scene.traverse(o=>ids.push(o.id));
+    const a=q.scene.userData.lessonApp,ids=[];q.scene.traverse(o=>{if(!o.userData.renderBatch)ids.push(o.id);});
     q.auditCamera??=a.nav.camera.clone();
     q.renderer.render(q.scene,q.auditCamera);
     const calls=q.renderer.info.render.calls;

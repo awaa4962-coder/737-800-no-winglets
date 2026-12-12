@@ -39,7 +39,7 @@ module.exports=async function({call,run,ready,capture,folder,offlineViewer}){
       browser:navigator.userAgent,devicePixelRatio};
   })()`);
   async function record(name){
-    await settle();const frame=await sample();const stock=await run('('+inventory.toString()+')()');
+    await run('app13.batches?.whenSettled?.()');await settle();const frame=await sample();const stock=await run('('+inventory.toString()+')()');
     const hdMaps=stock.textures.filter(t=>t.width===4096&&t.height===1024);
     const paint=await run("app13.paintState?({name:app13.paintState.name,quality:app13.paintState.quality,body:app13.paintState.body,fin:app13.paintState.fin}):null");
     if(paint)assert(paint.name==='peacock'&&paint.quality==='hd'&&hdMaps.length===1,'Unpainted performance sample '+name);
@@ -81,6 +81,7 @@ module.exports=async function({call,run,ready,capture,folder,offlineViewer}){
   await run("inspection.pose([517,742,-160],[.12,-.5,.85],1.10)");await record('accessories');
   await click('#training-reset');await click('[data-photo=baydetail]');await record('wheelWell');
   if(isCurrent){
+    await run("(async()=>{app13.batches.setGeometryPolicy('hardware');await app13.batches.whenSettled?.();})()");
     await pair('geometry',v=>'app13.batches.setGeometryPolicy('+JSON.stringify(v)+')',['full','hardware'],['width','height','shading']);
     await run("app13.batches.setGeometryPolicy('spatial')");
     await pair('shading',v=>'app13.setShaderPolicy('+JSON.stringify(v)+')',['full','lean'],['width','height','triangles','calls','geometry']);

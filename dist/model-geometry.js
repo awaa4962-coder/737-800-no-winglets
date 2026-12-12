@@ -116,8 +116,7 @@ export const exteriorHardwareFinish=hardwareFinish('Unpainted steel and alloy',.
 export const exteriorEnamel=hardwareFinish('Painted exterior fittings',.06,.42,.33);
 export const exteriorRubber=hardwareFinish('Brush seals and gaskets',0,.88,.06);
 const hardwareColor=new T.Color();
-function fitting(parent,name){
-  const geometries=[];
+function fitting(parent,name,geometries=[]){
   function add(geometry,color,matrix){
     const g=geometry.index?geometry.toNonIndexed():geometry;
     if(g!==geometry)geometry.dispose();
@@ -144,8 +143,7 @@ function fitting(parent,name){
     const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));
     g.setIndex(indices);g.computeVertexNormals();add(g,color);
   }
-  function build(){
-    const combined=mergeGeometries(geometries);
+  function build(combined=mergeGeometries(geometries)){
     for(const g of geometries)g.dispose();
     const mesh=new T.Mesh(combined,hardware);mesh.name=name;parent.add(mesh);return mesh;
   }

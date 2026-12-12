@@ -12,7 +12,7 @@ function portableURL(file,extra={}){
     source=source.replaceAll("from '"+key+"'","from "+JSON.stringify(target));
   return 'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
 }
-function checkOrbit(T,install,tier){
+async function checkOrbit(T,install,tier){
   const scene=new T.Scene(),airframe=new T.Group(),camera=new T.PerspectiveCamera(50,1,.1,100);
   const alloy=new T.MeshStandardMaterial();scene.add(airframe);
   const moving=new T.Group();moving.userData.dynamicTransform=true;airframe.add(moving);
@@ -20,7 +20,7 @@ function checkOrbit(T,install,tier){
     const mesh=new T.Mesh(new T.SphereGeometry(.6,12,8),alloy);
     mesh.position.z=i*.3-2;(i===0?moving:airframe).add(mesh);
   }
-  install(airframe,scene,tier);
+  const batches=install(airframe,scene,tier);await batches.whenSettled();
   function frame(x){
     camera.position.set(x,3,7);camera.lookAt(0,0,0);camera.updateMatrixWorld();scene.updateMatrixWorld();
     scene.onBeforeRender(null,scene,camera);scene.onAfterRender();
@@ -75,10 +75,12 @@ async function compareTasks(tasks){
 (async()=>{
   const T=await import(url('vendor/three.module.js'));
   const policy=portableURL('render-policy.js',{'./motion-shadow.js':portableURL('motion-shadow.js')});
-  const {installAirframeBatches}=await import(portableURL('airframe-batches.js',{'./render-policy.js':policy}));
+  const {installAirframeBatches}=await import(portableURL('airframe-batches.js',{
+    './motion-shadow.js':portableURL('motion-shadow.js'),'./workers/pool.js':url('workers/pool.js'),
+    './workers/batch-lod.js':url('workers/batch-lod.js')}));
   const tasks=await import(url('workers/tasks.js'));
   const result={method:'Three.js Scene hooks with 12 opaque meshes, 24 orbit poses and 24 rigid rotation poses. Explicit policy tier. This is an algorithm test; no physical GPU timing is measured.',
-    tiers:['software','integrated','gpu'].map(tier=>checkOrbit(T,installAirframeBatches,tier)),parity:await compareTasks(tasks),rayParity:await comparePicks(T,policy)};
+    tiers:await Promise.all(['software','integrated','gpu'].map(tier=>checkOrbit(T,installAirframeBatches,tier))),parity:await compareTasks(tasks),rayParity:await comparePicks(T,policy)};
   const dest=path.join(root,'第六阶段验收','硬件分档.json');
   fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,JSON.stringify(result,null,2)+'\n');
   console.log(JSON.stringify(result.tiers));console.log(result.parity.length+' byte-for-byte task comparisons passed');

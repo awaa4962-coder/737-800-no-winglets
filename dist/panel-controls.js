@@ -85,7 +85,9 @@ export function createPanelControls({panels,picker,inspect,selected,tr,invalidat
       const row=document.createElement('div'),label=button(name(p)),action=button('');
       label.dataset.panelId=p.id;action.dataset.panelToggle=p.id;
       label.onclick=()=>inspect(p.id,null,true);
-      label.onpointerenter=label.onfocus=()=>{picker.previewPanel(p);invalidate();};
+      const intent=()=>p.intent?.().catch(()=>{});
+      label.onpointerenter=label.onfocus=()=>{intent();picker.previewPanel(p);invalidate();};
+      action.onpointerenter=action.onfocus=intent;
       label.onpointerleave=label.onblur=()=>{picker.previewPanel(null);invalidate();};
       action.onclick=()=>toggle(p.id);row.append(label,action);list.append(row);
     }

@@ -105,7 +105,10 @@ function paintCanvas(width,height,read=false){
   canvas.width=width;canvas.height=height;
   return {canvas,ctx:canvas.getContext('2d',{willReadFrequently:read})};
 }
-const finishCanvas=c=>c.transferToImageBitmap?.()??c;
+// ImageBitmap ignores WebGL's UNPACK_FLIP_Y flag. Bake the GPU orientation
+// here; the side underlays used for inspection crops stay in drawing space.
+const finishAtlas=canvas=>typeof createImageBitmap==='function'
+  ?createImageBitmap(canvas,{imageOrientation:'flipY',premultiplyAlpha:'none'}):canvas;
 function cadTransform(c,w,h,left,right,bottom,top){
   const sx=w/(right-left),sy=h/(top-bottom);
   c.setTransform(sx,0,0,-sy,-left*sx,top*sy);
@@ -138,7 +141,7 @@ async function liveryAtlas(input,cooperate){
       ctx.translate(0,i*half);ctx.scale(w/450,-half/302);ctx.translate(-1030,-1185);
       characterInk(ctx,side,input,paint,marks,ink,skin,'fin');ctx.restore();
     }
-    return {bitmap:finishCanvas(canvas)};
+    return {bitmap:await finishAtlas(canvas)};
   }
   const top=916,bottom=728,left=-72,right=1480;
   const sideHeight=Math.ceil(w*(top-bottom)/(right-left));
@@ -197,11 +200,13 @@ async function liveryAtlas(input,cooperate){
       answer[side===1?'port':'starboard']=copy.canvas;
     }
   }
-  ctx.putImageData(color,0,0);answer.bitmap=finishCanvas(canvas);return answer;
+  ctx.putImageData(color,0,0);answer.bitmap=await finishAtlas(canvas);return answer;
 }
 
 
 export async function runJob(kind,input,cooperate=false,canContinue=()=>true){
+  // Without a worker the immutable full-resolution topology remains active.
+  if(kind==='batchLOD')return cooperate?{}:(await import(input.url)).reduceBucket(input);
   if(kind==='liveryAtlas')return liveryAtlas(input,cooperate);
   if(kind==='livery'||kind==='liveryTile'){
     const {width,height,bounds,table,name,side,url}=input;

@@ -82,6 +82,55 @@ function sampleApronIllumination(T,app,apron){
   }
 }
 
+// Compare like-for-like submitted main-scene frames, after every producer
+// capable of retaining GPU resources has finished for this pose/environment.
+async function settledApronResources(q,expected){
+  const {app,a}=q,renderer=app.renderer,end=performance.now()+90000;
+  const env=expected?'apron':'studio',desiredCamera=app.nav.camera;
+  const matrix=()=>[...desiredCamera.matrixWorld.elements,...desiredCamera.projectionMatrix.elements].map(v=>+v.toFixed(8));
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let previous,stableAt=0,frames=0,gates;
+  while(performance.now()<end){
+    const serial=q.mainSerial;
+    app.invalidate();await q.frame();
+    if(q.mainSerial===serial)continue;
+    const tile=app.paintChart.state,warm=app.engineSection.warmStats,metrics=app.scene.userData.renderMetrics;
+    gates={environment:app.environment===env&&app.viewport.dataset.activeEnvironment===env&&a.active===expected&&a.group.visible===expected,
+      view:!app.nav.flight.active&&app.nav.camera===desiredCamera,
+      offline:window.studyModules.warm?.status==='complete',inspection:!!metrics.inspectionPrepared,
+      scratch:!warm||(warm.complete&&!warm.pending),shadows:!renderer.shadowMap.needsUpdate,
+      hd:app.paintState.name==='plain'||app.paintState.quality==='hd',
+      tile:!tile.inFlight&&(tile.desired?tile.active!==0&&tile.committed&&
+        ['side','epoch','left','bottom','width','pixelWidth','pixelHeight'].every(k=>tile.desired[k]===tile.committed[k]):!tile.committed),
+      pose:app.panels.entries.every(p=>Math.abs(p.value-p.target)<1e-5)};
+    if(Object.values(gates).some(v=>!v)){frames=0;previous=null;await pause(140);continue;}
+    // The batch API resolves only after slot handoffs, after-paint callbacks
+    // and worker LOD publications. Do not count scratch/preview renders.
+    if(app.batches){
+      let timer;
+      try{
+        await Promise.race([app.batches.whenSettled(),new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error('Apron batch queue did not settle in '+env)),Math.max(0,end-performance.now()));
+        })]);
+      }finally{clearTimeout(timer);}
+    }
+    const key=JSON.stringify([matrix(),renderer.info.memory.geometries,renderer.info.memory.textures,renderer.info.programs.length,
+      app.paintChart.stats.commits,warm?.colorDraws,warm?.shadowDraws,renderer.getPixelRatio()]);
+    if(key!==previous){previous=key;stableAt=performance.now();frames=0;}
+    if(++frames>=3&&performance.now()-stableAt>=250){
+      const sample={...q.lastMain,memory:{...renderer.info.memory},programs:renderer.info.programs.length},programs=renderer.info.programs;
+      sample.environment=env;sample.mainSerial=q.mainSerial;
+      sample.programKeys=programs.map(p=>{
+        let hash=2166136261;
+        for(let j=0;j<p.cacheKey.length;j++)hash=Math.imul(hash^p.cacheKey.charCodeAt(j),16777619);
+        return {key:(hash>>>0).toString(16),name:p.name,id:p.id,uses:p.usedTimes};
+      });
+      return sample;
+    }
+  }
+  throw Error('Apron round-trip did not settle in '+env+': '+JSON.stringify(gates));
+}
+
 module.exports=async function checkApron({run:cdpEvaluate,call,ready,capture,folder,offlineViewer,errors,remoteRequests}){
   // Chromium may collect the outer DevTools promise during a long in-page
   // triangle survey. Retain it until the next evaluation in this document.
@@ -146,9 +195,13 @@ module.exports=async function checkApron({run:cdpEvaluate,call,ready,capture,fol
       const info=renderer.info,{calls,triangles,lines,points,frame}=info.render;
       return {calls,triangles,lines,points,frame,memory:{...info.memory},programs:info.programs.length};
     };
-    q.peak={frames:0,byCalls:null,byTriangles:null};
+    q.peak={frames:0,byCalls:null,byTriangles:null};q.mainSerial=0;
     renderer.render=function(...args){
       const out=render.apply(this,args);
+      if(args[0]===app.scene&&args[1]===app.nav.camera&&renderer.getRenderTarget()===null){
+        q.mainSerial++;
+        if(q.measureTrips)q.lastMain=q.renderCounts();
+      }
       if(a.active&&args[0]===app.scene){
         const sample=q.renderCounts(),p=q.peak;p.frames++;
         if(!p.byCalls||sample.calls>p.byCalls.calls)p.byCalls=sample;
@@ -336,8 +389,14 @@ module.exports=async function checkApron({run:cdpEvaluate,call,ready,capture,fol
   await evalQA("void await app.panels.set('door-r2',true,true)");
   await evalQA(`(()=>{const e=app.panels.get('door-r2'),ink=e.leaf.getObjectByName('door-opening-and-slide-placards');
     const {uv,position}=ink.geometry.attributes,target=ports.fuel.clone().set(0,0,0),v=target.clone();let n=0;
-    for(let i=0;i<position.count;i++){const cell=Math.floor((1-uv.getY(i))*1024/48);
-      if(cell===0||cell===3){target.add(v.fromBufferAttribute(position,i));n++;}}
+    const map=ink.material.map,rects=['EXIT','SLIDE ARMED'].map(label=>map.userData.placardRects[label]);
+    for(let i=0;i<position.count;i++){
+      const x=uv.getX(i)*map.image.width,y=(1-uv.getY(i))*map.image.height;
+      if(rects.some(([l,t,r,b])=>x>=l-.001&&x<=r+.001&&y>=t-.001&&y<=b+.001)){
+        target.add(v.fromBufferAttribute(position,i));n++;
+      }
+    }
+    if(!n)throw Error('No printed lettering found for the slide placard view');
     ink.localToWorld(target.multiplyScalar(1/n));
     const inward=ports.fuel.clone().set(0,0,1).transformDirection(ink.matrixWorld).multiplyScalar(.73);
     pose(target,[inward.x,inward.y,inward.z],45);})()`);
@@ -388,6 +447,7 @@ module.exports=async function checkApron({run:cdpEvaluate,call,ready,capture,fol
   await run("document.querySelector('[data-environment=studio]').click()");
   await until('!apronTest.a.active');assert.equal(await evalQA('parts().root.parent.visible&&parts().root.visible'),false);
   assert(await evalQA("Object.values(state.pits).every(p=>!p.lid&&!p.hose)&&Object.values(state.vehicles).every(v=>!v.travel)&&app.panels.get('potable-water').target===0&&!Object.values(physical().deployed).some(Boolean)"),'Apron state survived a switch to the studio');
+  await run('void (apronTest.measureTrips=true, apronTest.resourcesAt='+settledApronResources.toString()+')');
   const sameView='pose([-1,1.5,-.5],[-36,32,-41],53)';
   report.rendering.roundTrips=[];
   for(let i=0;i<4;i++){
@@ -401,11 +461,11 @@ module.exports=async function checkApron({run:cdpEvaluate,call,ready,capture,fol
       if(apronTest.warmAssets&&serialized!==apronTest.warmAssets)throw Error('Apron meshes or materials replaced on re-entry');
       apronTest.warmAssets=serialized;
       if(!physical().reused)throw Error('Entering the scene replaced dynamic hose buffers');
-      return {resources:await apronTest.sampleRender(),cached:assets.map(a=>a.length)};
+      return {resources:await apronTest.resourcesAt(apronTest,true),cached:assets.map(a=>a.length)};
     })()`);
     await run("document.querySelector('button[data-environment=studio]').click()");
     await until('!apronTest.a.active');await evalQA(sameView);
-    const exited=await evalQA('await apronTest.sampleRender()');
+    const exited=await evalQA('await apronTest.resourcesAt(apronTest,false)');
     report.rendering.roundTrips.push({entered,exited});
   }
   // The first visit warms first-use camera/lighting variants. Subsequent
@@ -414,7 +474,10 @@ module.exports=async function checkApron({run:cdpEvaluate,call,ready,capture,fol
     const records=report.rendering.roundTrips.slice(1).map(row=>field==='entered'?row.entered.resources:row.exited);
     for(const row of records){
       assert.deepEqual(row.memory,records[0].memory,'GPU resources changed on repeated '+field+' state');
-      assert.equal(row.programs,records[0].programs,'Shader program count grew in the '+field+' state');
+      const first=records[0].programKeys,has=(list,key)=>list.some(p=>p.key===key);
+      const added=row.programKeys.filter(p=>!has(first,p.key)),removed=first.filter(p=>!has(row.programKeys,p.key));
+      assert.equal(row.programs,records[0].programs,'Shader program count changed in '+field+' state: '+JSON.stringify({added,removed}));
+      assert.deepEqual(row.programKeys.map(p=>p.key).sort(),first.map(p=>p.key).sort(),'Shader program variants changed in '+field+' state');
     }
   }
   report.rendering.observedPeak=await evalQA('apronTest.peak');

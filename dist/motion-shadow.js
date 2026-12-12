@@ -39,15 +39,39 @@ function simplify(mesh,g,group,base){
   if(out.length<36||out.length>count*.92)return null;
   return xyz.count>65535?new T.Uint32BufferAttribute(out,1):new T.Uint16BufferAttribute(out,1);
 }
+// Preparing a 768px motion shadow must never run inside a depth draw. Native
+// sources remain the exact fallback until an asynchronous reduction is ready.
+const pending=[],warmers=new WeakMap();let jobTimer=0;
+function enqueue(fn){
+  pending.push(fn);if(!jobTimer)jobTimer=setTimeout(drain,0);
+}
+function drain(){
+  jobTimer=0;const start=performance.now();
+  while(pending.length&&performance.now()-start<4)pending.shift()();
+  if(pending.length)jobTimer=setTimeout(drain,0);
+}
 function indices(mesh,g,group,base){
-  let byGroup=meshes.get(mesh);
-  if(!byGroup){byGroup=new Map();meshes.set(mesh,byGroup);}
-  if(!byGroup.has(group))byGroup.set(group,simplify(mesh,g,group,base));
+  let geometries=meshes.get(mesh);
+  if(!geometries){geometries=new WeakMap();meshes.set(mesh,geometries);}
+  let byGroup=geometries.get(g);
+  if(!byGroup){byGroup=new Map();geometries.set(g,byGroup);}
+  if(!byGroup.has(group)){
+    byGroup.set(group,null);enqueue(()=>{
+      if(g.attributes.position&&mesh.geometry===g)byGroup.set(group,simplify(mesh,g,group,base));
+    });
+  }
   return byGroup.get(group);
 }
+export function warmMotionCaster(mesh){warmers.get(mesh)?.();}
 export function installMotionCaster(mesh,fullRanges){
   const range={start:0,count:0};
   let savedIndex,savedRange,groupStart,groupCount;
+  warmers.set(mesh,()=>{
+    const g=mesh.geometry;
+    if(Array.isArray(mesh.material)){
+      for(const group of g.groups)indices(mesh,g,group,fullRanges?.get(group));
+    }else indices(mesh,g,null,null);
+  });
   mesh.onBeforeShadow=(renderer,_obj,_camera,shadowCamera,g,_mat,group)=>{
     const full=fullRanges?.get(group);
     const index=previewTarget(renderer,shadowCamera)?indices(mesh,g,group,full)||full:full;
@@ -65,9 +89,14 @@ export function installMotionBatchShadow(batch){
   const {proxy,slots}=batch;
   let sourceMask,sections,index,oldIndex,oldRange;
   const range={start:0,count:0};
-  proxy.onBeforeShadow=(renderer,_obj,_camera,light,g)=>{
-    if(!previewTarget(renderer,light))return;
-    if(!sections){
+  batch.prepareShadow=()=>{
+    const g=proxy.geometry;
+    for(const {obj,source} of slots)indices(obj,source,null,null);
+    enqueue(()=>{
+      // A closing section detaches borrowed vertex attributes before the
+      // asynchronous batch replacement completes. Dense source membership
+      // is one unit here: keep the full shadow until its new bucket is ready.
+      if(batch.retired||slots.some(s=>s.obj.geometry!==s.source||!s.source.attributes.position))return;
       sections=slots.map(({obj,source,start,count})=>{
         const a=indices(obj,source,null,null)?.array??source.index?.array;
         const vertices=source.attributes.position.count,n=a?.length??vertices;
@@ -80,7 +109,10 @@ export function installMotionBatchShadow(batch){
         return to;
       });
       index=new T.BufferAttribute(new g.index.array.constructor(sections.reduce((n,a)=>n+a.length,0)),1);
-    }
+    });
+  };
+  proxy.onBeforeShadow=(renderer,_obj,_camera,light,g)=>{
+    if(!previewTarget(renderer,light)||!sections)return;
     if(sourceMask!==batch.indexCache&&(!sourceMask||sourceMask.some((on,i)=>on!==batch.indexCache[i]))){
       let n=0;for(let i=0;i<sections.length;i++)if(batch.indexCache[i]){index.array.set(sections[i],n);n+=sections[i].length;}
       range.count=n;index.needsUpdate=true;

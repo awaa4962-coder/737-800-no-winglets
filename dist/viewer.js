@@ -38,7 +38,7 @@ async function start() {
   await step(.12,'并行绘制机身涂装');
   const prepared=await prepareAirframeTextures(livery,limit,count=>progress(.12+.22*count,'并行绘制机身涂装'));
   await step(.36,'装配机身与机翼');
-  const plane=aircraft(livery,limit,prepared);
+  const plane=aircraft(livery,limit,prepared,render);
   Object.assign(app,plane,{livery});
   await step(.64,'建立机务检查索引');
   app.scene.add(plane.root);plane.root.updateMatrixWorld(true);
@@ -46,10 +46,16 @@ async function start() {
   app.picker=createPartPicker(plane.root);
   app.batches=installAirframeBatches(plane.root,app.scene,render.hardware?.tier);
   plane.maintenance.onBuild(branch=>{
-    render.register(branch);app.picker.register(branch);app.invalidate();return render.warmup?.(branch);
+    render.register(branch);app.picker.register(branch);app.invalidate();
+    // Mounted hardware can start moving while the second lighting rig warms.
+    // Detached fan cowls have a separate preparation promise before mounting.
+    render.warmup(branch);
   });
   plane.panels.onBuild(branch=>{
-    render.register(branch);app.picker.register(branch);app.invalidate();return render.warmup?.(branch);
+    // Progressive door chunks are already in the live scene. The next draw
+    // compiles their visible materials; rescanning and precompiling the entire
+    // growing doorway for both light rigs would compete with the animation.
+    render.register(branch);app.picker.register(branch);app.invalidate();
   });
   Object.assign(app,lessonFeatures(app));
   // Declarative data remain serializable when Three clones a scene.
@@ -62,6 +68,7 @@ async function start() {
   app.training=createTrainingUI(app);
   await step(.88,'准备首帧材质');
   app.nav.start();
+  await app.batches.readyLOD0();
   await render.start();
   await load.finish();
   app.nav.intro?.();
@@ -77,7 +84,7 @@ async function start() {
   load.prewarm('airframe',[
     [first==='plain'?'peacock':first,()=>warmPaint(first==='plain'?'peacock':first)],
     ['maintenance',app.prepareMaintenance],
-    ['engine-core',()=>import('./installed-section.js')],
+    ['engine-core',app.prepareSection],
     ['hangar',async()=>{
       await import('./hangar.js');
       await load.assetUrl('hangar-shell','model/gltf-binary');
@@ -85,7 +92,7 @@ async function start() {
     }],
     ['apron-gse',()=>import('./apron-controller.js')],
     [other==='jinbei'?'liveries-extra':other,()=>warmPaint(other)]
-  ],()=>app.nav.flight.active||performance.now()-app.scene.userData.renderMetrics.lastViewMotion<200);
+  ],()=>app.nav.flight.active||performance.now()-app.scene.userData.renderMetrics.lastViewMotion<200,app.whenGraphicsIdle);
 }
 start().catch(error=>{
   console.error('737 viewer:',error);

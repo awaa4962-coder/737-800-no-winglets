@@ -1,3 +1,5 @@
+import * as T from 'three';
+import {freshPanelSlice} from './panel-motion.js';
 import {fitting} from './model-geometry.js';
 import {V,arc,box,oval,path,rounded,band,fill,lining,vinyl,finish,placards} from './doorway-hardware.js';
 
@@ -15,7 +17,7 @@ function monument(x,z,nx,nz){
   }
   return {n,right,p,panel,soft};
 }
-function galley(f,signs,M,width,bays){
+function* galley(f,signs,M,width,bays){
   const {p,panel,right}=M,h=63,cell=(width-1.5)/bays;
   panel(f,0,h/2+.2,-6,width,h,12,0xa6aaa6);
   panel(f,0,31.7,.06,width-.6,59,.35,shadow);
@@ -26,6 +28,7 @@ function galley(f,signs,M,width,bays){
   for(const y of [3.7,29.4,45.5,61.5])panel(f,0,y,.48,width-.4,.64,.95,silver);
   panel(f,0,29.0,1.2,width+1.2,.77,3.4,0xd2d2c8);
   for(let i=0;i<bays;i++){
+    yield;
     const u=(i+.5-bays*.5)*cell;
     // Standard-width carts sit in the lower wells. Their separate toe
     // cutouts expose the wheels and the red/green brake pedals.
@@ -45,6 +48,7 @@ function galley(f,signs,M,width,bays){
     panel(f,u-cell*.24,37.7,.95,2.66,2.02,.29,shadow);
     panel(f,u-cell*.23,37.8,1.19,1.96,.45,.45,silver);
     signs.add('STOW & LATCH',p(u,42.1,.86),right,up,cell*.49,1.02);
+    yield;
     // Alternate oven fronts and lidded dry stores across the upper bank.
     if(i%2===0){
       panel(f,u,53.4,.56,cell-1.45,14.45,.85,0x788185);
@@ -77,12 +81,13 @@ function lavatory(f,signs,M,width){
   panel(f,width*.26,33.65,.73,2.5,.89,.32,0x708871);
   for(const y of [8,32,56])panel(f,-width*.44,y,.73,.51,2.65,.53,edge);
 }
-function jumpseat(f,seats,signs,M,width){
+function* jumpseat(f,seats,signs,M,width){
   const {p,panel,soft,right}=M;
   panel(f,0,30,-1.72,width+1.3,60,3.45,0xb8bdb8);
   panel(f,0,24,.23,width-.35,40,.71,shadow);
   const n=width>23?2:1,cell=width/n;
   for(let i=0;i<n;i++){
+    yield;
     const u=(i+.5-n*.5)*cell;
     soft(seats,u,30,cell-1.02,16.6,1.70,.55,2.29,0x687580);
     soft(seats,u,43.1,cell-2.02,9.48,2.2,.50,2.65,0x6c7981);
@@ -110,24 +115,53 @@ function flightDeck(f,signs,M){
   panel(f,15.24,36,.44,2.2,5.1,.66,shadow);
   for(let y=0;y<4;y++)for(let i=0;i<3;i++)panel(f,14.73+i*.48,34.74+y*.61,.87,.31,.35,.16,0xb9c3ba);
 }
-export function vestibule(group,zone){
-  const f=fitting(group,'galley-carts-ovens-latches-lavatory-and-crew-station');
+// The galley has hundreds of small non-indexed, vertex-tinted fittings. Copy
+// their final attributes in bounded spans while detached; publish the same
+// single mesh, with identical attribute and triangle order, after the last span.
+function* mergeCabinet(parts,fitting){
+  const merged=new T.BufferGeometry(),stride=3;
+  const count=parts.reduce((n,part)=>n+part.attributes.position.count,0);
+  for(const attr of ['position','normal','color']){
+    const values=new Float32Array(count*stride);
+    merged.setAttribute(attr,new T.BufferAttribute(values,stride));
+    let offset=0,lastYield=0;
+    for(const part of parts){
+      const array=part.attributes[attr].array;
+      for(let i=0;i<array.length;){
+        const end=Math.min(i+3072-(offset-lastYield),array.length);
+        values.set(array.subarray(i,end),offset);offset+=end-i;i=end;
+        if(offset-lastYield===3072){lastYield=offset;yield;}
+      }
+    }
+    yield;
+  }
+  for(let i=0;i<parts.length;i++){
+    parts[i].dispose();
+    if((i+1)%32===0)yield;
+  }
+  parts.length=0;
+  yield freshPanelSlice;
+  return fitting.build(merged);
+}
+export function* vestibule(group,zone){
+  const parts=[],f=fitting(group,'galley-carts-ovens-latches-lavatory-and-crew-station',parts);
   const seats=fitting(group,'folded-jumpseat-upholstery-and-restraints');
   const signs=placards(group,'vestibule-equipment-and-flight-deck-signs');
   if(zone==='forward'){
-    flightDeck(f,signs,monument(88.7,0,1,0));
-    lavatory(f,signs,monument(102.3,31,1,0),23);
-    galley(f,signs,monument(92.6,-23.3,1,0),24,2);
+    yield;flightDeck(f,signs,monument(88.7,0,1,0));
+    yield;lavatory(f,signs,monument(102.3,31,1,0),23);
+    yield;yield* galley(f,signs,monument(92.6,-23.3,1,0),24,2);
     // The compact return galley faces the port door from across the aisle.
-    galley(f,signs,monument(141.2,-18.5,0,1),28.4,2);
-    jumpseat(f,seats,signs,monument(154.6,30,-1,0),24);
+    yield;yield* galley(f,signs,monument(141.2,-18.5,0,1),28.4,2);
+    yield;yield* jumpseat(f,seats,signs,monument(154.6,30,-1,0),24);
   }else{
-    galley(f,signs,monument(1212.6,0,-1,0),51,3);
-    galley(f,signs,monument(1206.0,-27.5,0,1),18,1);
-    galley(f,signs,monument(1200.9,25.5,0,-1),19.6,1);
-    lavatory(f,signs,monument(1161.7,34,1,0),22);
-    jumpseat(f,seats,signs,monument(1165.5,-29,1,0),25.8);
-    lavatory(f,signs,monument(1170.3,14.5,0,1),27);
+    yield;yield* galley(f,signs,monument(1212.6,0,-1,0),51,3);
+    yield;yield* galley(f,signs,monument(1206.0,-27.5,0,1),18,1);
+    yield;yield* galley(f,signs,monument(1200.9,25.5,0,-1),19.6,1);
+    yield;lavatory(f,signs,monument(1161.7,34,1,0),22);
+    yield;yield* jumpseat(f,seats,signs,monument(1165.5,-29,1,0),25.8);
+    yield;lavatory(f,signs,monument(1170.3,14.5,0,1),27);
   }
-  f.build();finish(seats,vinyl);signs.build();
+  yield;
+  yield (yield* mergeCabinet(parts,f));yield finish(seats,vinyl);yield signs.build();
 }
