@@ -17,6 +17,7 @@
 *.pem
 *.key
 node_modules/
+/rust/geometry-kernel/target/
 tools/__pycache__/
 __pycache__/
 *.pyc

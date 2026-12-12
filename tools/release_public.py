@@ -30,6 +30,17 @@ def source_paths():
         for p in (ROOT / folder).rglob("*"):
             if p.is_file() and p.suffix in extensions and not any(s.startswith(".") for s in p.relative_to(ROOT).parts):
                 files.add(p)
+    # Ship the optional kernel's preferred sources even in JS-only builds.
+    # Cargo's target/ tree (including generated .rs files) is never an input.
+    crate = ROOT / "rust/geometry-kernel"
+    if crate.is_dir():
+        files.update(crate / name for name in ("Cargo.toml", "Cargo.lock"))
+        for name in (".gitignore", "rust-toolchain.toml", "README.md", "tests/differential.cjs"):
+            if (crate / name).is_file():
+                files.add(crate / name)
+        for folder in ("src", "tests"):
+            files.update(p for p in (crate / folder).rglob("*.rs")
+                         if p.is_file() and not any(s.startswith(".") for s in p.relative_to(crate).parts))
     if any(p.is_symlink() or not p.resolve().is_relative_to(ROOT) for p in files):
         raise ValueError("Source archive contains a link outside the release")
     return sorted(files, key=lambda p: p.relative_to(ROOT).as_posix())

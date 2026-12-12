@@ -7,7 +7,7 @@ import {createRenderCore} from './render-core.js';
 import {createCameraController} from './camera-controller.js';
 import {createTrainingUI} from './training-ui.js';
 import {createPartPicker} from './picking-highlight.js';
-import {installAirframeBatches} from './airframe-batches.js';
+import {installAirframeBatches,warmGeometryKernel} from './airframe-batches.js';
 import {el} from './viewer-dom.js';
 import {initUIShell} from './ui-shell.js';
 
@@ -91,7 +91,8 @@ async function start() {
       await load.assetUrl('hangar-light','application/octet-stream');
     }],
     ['apron-gse',()=>import('./apron-controller.js')],
-    [other==='jinbei'?'liveries-extra':other,()=>warmPaint(other)]
+    [other==='jinbei'?'liveries-extra':other,()=>warmPaint(other)],
+    ...(document.querySelector('meta[name="geometry-kernel"]')?[['kernel',()=>warmGeometryKernel(load)]]:[])
   ],()=>app.nav.flight.active||performance.now()-app.scene.userData.renderMetrics.lastViewMotion<200,app.whenGraphicsIdle);
 }
 start().catch(error=>{

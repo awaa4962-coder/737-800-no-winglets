@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 
+import build_kernel
 from standalone import ASSETS, DIST, LIVERY_ASSETS, ROOT, dependencies, esbuild_path, page_template
 from release_public import publish_files
 
@@ -25,6 +26,7 @@ def encode(value):
 
 
 def build(output, esbuild):
+    kernel = build_kernel.optional_kernel()
     output.mkdir(parents=True, exist_ok=True)
     (output / "packs").mkdir(exist_ok=True)
     everything, _ = dependencies("viewer.js",esbuild,web=True)
@@ -84,8 +86,12 @@ def build(output, esbuild):
     for name,relative in LIVERY_ASSETS.items():
         group=Path(relative).stem.split("-")[0]
         manifest["assets"][name]={**asset(name,(DIST / relative).read_bytes()),"group":group,"mime":"image/webp"}
+    if kernel is not None:
+        key = build_kernel.ASSET
+        manifest["assets"][key] = {**asset(key, kernel), "group":"kernel", "mime":"application/wasm"}
     for name,entry in [("index.html","viewer.js"),("engine.html","engine-viewer.js")]:
-        (output / name).write_text(page_template(name,entry,"http",esbuild).replace("@@PACKED@@",""),encoding="utf-8")
+        page = page_template(name, entry, "http", esbuild, kernel=kernel is not None)
+        (output / name).write_text(page.replace("@@PACKED@@",""),encoding="utf-8")
     (output / "manifest.json").write_bytes(encode(manifest))
     keep={item["path"] for collection in ("assets","packs") for item in manifest[collection].values()}
     for stale in (output/"packs").glob("*.bin"):

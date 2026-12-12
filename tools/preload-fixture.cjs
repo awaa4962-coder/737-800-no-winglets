@@ -1,5 +1,6 @@
 const fs=require('node:fs');
 const path=require('node:path');
+const {createHash}=require('node:crypto');
 const http=require('node:http');
 const zlib=require('node:zlib');
 const {setTimeout:delay}=require('node:timers/promises');
@@ -41,8 +42,30 @@ function publishedHeaders(root){
   return get;
 }
 
+function checkKernel(root,manifest){
+  const key='kernel/kernel-lod',item=manifest.assets[key],flag='name="geometry-kernel" content="rust-lod"';
+  const page=fs.readFileSync(path.join(root,'index.html'),'utf8');
+  const engine=fs.readFileSync(path.join(root,'engine.html'),'utf8');
+  assert(page.includes(flag)===!!item&&!engine.includes(flag),'Kernel marker or engine isolation mismatch');
+  if(process.env.AIRFRAME_RUST_LOD!==undefined)
+    assert(!!item===(process.env.AIRFRAME_RUST_LOD==='1'),'Wrong build variant for AIRFRAME_RUST_LOD');
+  if(!item)return null;
+  assert(item.group==='kernel'&&item.mime==='application/wasm','Wrong kernel metadata');
+  const gzip=fs.readFileSync(path.join(root,item.path));
+  const sha=createHash('sha256').update(gzip).digest('hex');
+  assert(item.bytes===gzip.length&&item.sha256===sha&&item.path==='packs/kernel-kernel-lod.'+sha.slice(0,12)+'.bin',
+    'Rust LOD pack is not the hashed original byte stream');
+  const wasm=zlib.gunzipSync(gzip),mod=new WebAssembly.Module(wasm);
+  const exports=new Map(WebAssembly.Module.exports(mod).map(e=>[e.name,e.kind]));
+  assert(wasm.length===item.uncompressedBytes&&!WebAssembly.Module.imports(mod).length&&
+    exports.get('memory')==='memory'&&exports.get('reserve')==='function'&&exports.get('reduce')==='function',
+    'Invalid Rust LOD Wasm ABI');
+  return {key,bytes:gzip.length,wasmBytes:wasm.length,sha256:sha};
+}
+
 async function fixture(root){
   const manifest=JSON.parse(fs.readFileSync(path.join(root,'manifest.json')));
+  const kernel=checkKernel(root,manifest);
   const headersFor=publishedHeaders(root);
   const published=[...Object.values(manifest.packs),...Object.values(manifest.assets)].map(r=>r.path);
   assert(JSON.stringify(published.map(f=>path.basename(f)).sort())===JSON.stringify(fs.readdirSync(path.join(root,'packs')).sort()),'Unlisted file or missing published pack');
@@ -67,7 +90,7 @@ async function fixture(root){
     res.end();
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
-  return {manifest,rows,unexpected,origin:'http://127.0.0.1:'+server.address().port,
+  return {manifest,kernel,rows,unexpected,origin:'http://127.0.0.1:'+server.address().port,
     shortenOnce(key){shorten.add(key);},
     hold(key){let release;const wait=new Promise(ok=>release=ok);holds.set(key,{wait,release});},
     release(key){holds.get(key)?.release();holds.delete(key);},

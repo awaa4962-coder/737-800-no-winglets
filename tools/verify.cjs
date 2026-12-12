@@ -134,6 +134,7 @@ function cmd(method,params={},sessionId){
 const render13Tests={'--livery14':'livery14-check','--preload14':'preload14-check','--optics13':'optics13','--wing-fit13':'wing-fit13','--geometry13':'geometry13-check','--tile13':'tile13-check','--policy13':'policy13-check','--render13':'render13-scenes'};
 Object.assign(render13Tests,{'--early15':'early15-check','--stalls15':'stalls15-check','--section15':'section15-check','--paint15':'paint15-check','--doors15':'doors15-check'});
 const onlineChecks = new Set(['--server','--preload14','--production141']);
+Object.assign(render13Tests,{'--diagnose16':'diagnose16','--kernel16':'kernel16-check','--pilot16':'pilot16-check'});
 const extendedInspection=Object.hasOwn(render13Tests,process.argv[2])||['--details','--kinematics','--training','--maintenance-photos','--animation','--server','--frame-pacing','--panels','--interior-views','--apron','--exterior-density','--ui-ux'].includes(process.argv[2]);
 // The full policy sample starts forty fresh documents and waits for both light
 // rigs on each. This watchdog covers the whole process, outside measured input.
@@ -150,7 +151,7 @@ async function verify(){
   const mode=process.argv[2];
   const externalViewer=onlineChecks.has(mode)||process.argv.slice(2).some(arg=>/^https?:/.test(arg));
   if(!externalViewer)await call('Network.emulateNetworkConditions',{offline:true,latency:0,downloadThroughput:0,uploadThroughput:0});
-  if(!onlineChecks.has(mode)&&!['--animation','--frame-pacing','--policy13','--section15','--stalls15','--early15','--doors15'].includes(mode))
+  if(!onlineChecks.has(mode)&&!['--animation','--frame-pacing','--policy13','--section15','--stalls15','--early15','--doors15','--diagnose16','--pilot16'].includes(mode))
     await call('Page.addScriptToEvaluateOnNewDocument',{source:'window.__NG_VERIFY__=true'});
   async function evaluate(expression){
     const r=await call('Runtime.evaluate',{expression,returnByValue:true});

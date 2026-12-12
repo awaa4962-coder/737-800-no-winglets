@@ -16,7 +16,7 @@ export function adaptiveChart({root,bounds,maxTextureSize,texture,canvas,region,
   const world=new T.Matrix4(),projection=new T.Matrix4(),model=new T.Matrix4();
   const ray=new T.Raycaster(),ndc=new T.Vector2(),axis=new T.Vector3();
   let lastW=-1,lastH=-1,cached,dirty=true,active=0,epoch=0,desired=null,committed=null,flight=null;
-  let releaseTimer=0,workTimer=0,suspended=false;
+  let releaseTimer=0,workTimer=0,suspended=false,cameraMoving=false;
   let explicit=false,level=-1,smallSince=0,wakeTimer=0,lastMotion=-Infinity,notify=()=>{};
   const stats={started:0,commits:0,discarded:0,localCommits:0,maxInFlight:0,fullTiles:0,samples:0};
   const pixelWidth=moving=>Math.min(moving?1536:2048,maxTextureSize);
@@ -31,13 +31,16 @@ export function adaptiveChart({root,bounds,maxTextureSize,texture,canvas,region,
     notify();
   }
   function clear(immediate=false){
-    desired=null;level=-1;smallSince=0;clearTimeout(wakeTimer);wakeTimer=0;
+    desired=null;level=-1;smallSince=0;cameraMoving=false;clearTimeout(wakeTimer);wakeTimer=0;
     clearTimeout(workTimer);workTimer=0;show(0);
     if(immediate)release();
     else if(!releaseTimer&&canvas.width>1)releaseTimer=setTimeout(()=>{if(!desired)release();},220);
   }
-  function idleDelay(){return Math.max(0,Math.ceil(lastMotion+140-performance.now()));}
-  function waitForDetail(job){return job.pixelWidth>pixelWidth(true)?idleDelay():0;}
+  function idleDelay(guard=140){return Math.max(0,Math.ceil(lastMotion+guard-performance.now()));}
+  // After the camera stops, let workers prepare the final crop promptly.
+  // Short pauses in a wheel sequence still coalesce. Main-thread fallback
+  // keeps the full 140 ms guard in localReady/canContinue.
+  function waitForDetail(job){return job.pixelWidth>pixelWidth(true)?idleDelay(cameraMoving?140:42):0;}
   function schedule(){
     if(workTimer||suspended||flight||!desired||matching(committed,desired))return;
     // A cancelled pool entry can resolve in a microtask. Always yield before
@@ -95,7 +98,14 @@ export function adaptiveChart({root,bounds,maxTextureSize,texture,canvas,region,
     if(!matching(desired,next)){clearTimeout(workTimer);workTimer=0;}
     desired=next;
     if(matching(desired,committed))show(side);
-    else {show(sameCrop(desired,committed)?side:0);schedule();}
+    else {
+      // Keep a valid motion preview until its nested rest tile arrives.
+      // UVs still address the committed crop and no new storage is needed.
+      const old=committed;
+      const nested=old&&pixels>old.pixelWidth&&side===old.side&&epoch===old.epoch&&!probe&&!old.probe&&
+        left>=old.left&&bottom>=old.bottom&&left+width<=old.left+old.width&&bottom+height<=old.bottom+old.height;
+      show(nested||sameCrop(desired,old)?side:0);schedule();
+    }
   }
   function footprint(camera,firstHit){
     // An orthographic frustum has the same physical height at every depth.
@@ -132,6 +142,11 @@ export function adaptiveChart({root,bounds,maxTextureSize,texture,canvas,region,
     // blocker or cowl poses cannot move that artwork onto a different part.
     // Re-evaluate visibility at rest without raycasting every moving pose.
     if(occludersMoving){dirty=true;return;}
+    const settled=cameraMoving&&!moving;
+    cameraMoving=moving;
+    if(settled&&workTimer){
+      clearTimeout(workTimer);workTimer=0;schedule();
+    }
     camera.updateWorldMatrix(true,false);root.updateWorldMatrix(true,false);
     if(dirty||options.occludersChanged||moved(camera.matrixWorld,world)||moved(camera.projectionMatrix,projection)||
       moved(root.matrixWorld,model)||lastW!==viewport.width||lastH!==viewport.height){
@@ -142,11 +157,15 @@ export function adaptiveChart({root,bounds,maxTextureSize,texture,canvas,region,
     const {x0,x1,y0,y1,side}=cached,s=Math.max(x1-x0,1.5*(y1-y0));
     if(s>420){clear();return;}
     let target=levels.findIndex(w=>s<=.8*w);if(target<0)target=levels.length-1;
-    if(desired?.side!==side||level<0||target>level){level=target;smallSince=0;}
-    else if(target<level&&s<=.65*levels[level-1]){
-      if(!smallSince){smallSince=now;clearTimeout(wakeTimer);wakeTimer=setTimeout(()=>notify(),155);}
-      if(now-smallSince>=150){level=target;smallSince=0;}
-    }else smallSince=0;
+    const shrink=target<level&&s<=.65*levels[level-1];
+    // Decide the final width before promoting 1536 to 2048. Otherwise a
+    // 150 ms shrink timer can immediately invalidate a full-size upload.
+    if(shrink&&desired?.side===side&&!settled&&(!smallSince||now-smallSince<150)){
+      if(!smallSince){smallSince=now;wakeTimer=setTimeout(()=>notify(),155);}
+    }else{
+      if(desired?.side!==side||target>level||shrink)level=target;
+      smallSince=0;clearTimeout(wakeTimer);wakeTimer=0;
+    }
     const w=levels[level],pixels=pixelWidth(options.lowResolution??moving);
     if(desired?.width===w&&desired.side===side&&x0>=desired.left+w*.1&&x1<=desired.left+w*.9&&
         y0>=desired.bottom+desired.height*.1&&y1<=desired.bottom+desired.height*.9){

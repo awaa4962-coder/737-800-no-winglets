@@ -4,22 +4,66 @@
 // interiors can simplify freely, but thin rims and silhouettes stay put.
 const lodPitch=.31,lodTolerance=.013;
 export const batchLodURL=import.meta.url;
-export function reduceBucket({positions:p,normals:norm,uv,color,colorSize,indices:src,slots,segments}){
+// The optional module is structured-cloned once per job, instantiated once
+// per worker. The document's renderer never lends its buffers to Wasm.
+let kernel;
+function reduceWasm({positions,normals,uv,color,colorSize,indices,slots,segments,wasm}){
+  const {reserve,reduce,memory}=kernel??=new WebAssembly.Instance(wasm).exports;
+  const n=positions.length/3, ni=indices.length, ns=segments.length/2;
+  const attrs=[positions,normals,uv,color].filter(Boolean);
+  const words=attrs.reduce((s,a)=>s+a.length,ni+slots.length*2+segments.length);
+  const offset=reserve(Math.max(words,1+ni+ns*8));
+  if(!offset)throw Error('LOD capacity');
+  let cursor=offset;
+  for(const a of attrs){
+    new Float32Array(memory.buffer,cursor,a.length).set(a);
+    cursor+=a.length*4;
+  }
+  const data=new Uint32Array(memory.buffer,cursor,ni+slots.length*2+segments.length);
+  data.set(indices);
+  let k=ni;
+  for(const s of slots){data[k++]=s.start;data[k++]=s.end;}
+  data.set(segments,k);
+  const error=reduce(n,ni,slots.length,ns,(normals?1:0)|(uv?2:0)|(color?4:0),colorSize||0);
+  // reduce may have grown memory. Copy only the live prefix out of the arena.
+  const arenaBytes=memory.buffer.byteLength;
+  if(error===-1)return {arenaBytes};
+  if(!Number.isFinite(error)||error<0||error>lodTolerance)throw Error('LOD result');
+  const count=new Uint32Array(memory.buffer,offset,1)[0];
+  if(count%3||count>=ni*.9)throw Error('LOD count');
+  cursor=offset+4+4*count;
+  return {error,arenaBytes,indices:new indices.constructor(new Uint32Array(memory.buffer,offset+4,count)),
+    bounds:new Float32Array(memory.buffer,cursor,ns*6).slice(),
+    ranges:new Uint32Array(memory.buffer,cursor+24*ns,ns*2).slice()};
+}
+export function reduceBucket(input){
+  if((typeof __AIRFRAME_RUST_LOD__==='undefined'||__AIRFRAME_RUST_LOD__)&&input.wasm){
+    try{return reduceWasm(input);}
+    catch{
+      kernel=null;
+      return {...simplify(input),kernelFailed:true};
+    }
+  }
+  return simplify(input);
+}
+function simplify({positions:p,normals:norm,uv,color,colorSize,indices:src,slots,segments}){
   const Index=src.constructor, bounds=new Float32Array(segments.length*3),ranges=new Uint32Array(segments.length);
-  const size=p.length/3,parent=Int32Array.from({length:size},(_,i)=>i),boundary=new Map(),edges=new Map();
+  const size=p.length/3,parent=new Int32Array(size),boundary=new Map(),edges=new Map();
+  for(let i=0;i<size;i++)parent[i]=i;
   const component=i=>{while(i!==parent[i]){parent[i]=parent[parent[i]];i=parent[i];}return i;};
-  function edge(a,j,k){
+  function edge(a,j,offset){
     const key=Math.min(a,j)*size+Math.max(a,j);
-    if(edges.has(key)){edges.set(key,null);return;}
-    edges.set(key,[a,j,k]);
+    edges.set(key,edges.has(key)?-1:offset);
   }
   for(let i=0;i<src.length;i+=3){
     const a=src[i],j=src[i+1],k=src[i+2],h=component(a);
     parent[component(j)]=h;parent[component(k)]=h;
-    edge(a,j,k);edge(j,k,a);edge(k,a,j);
+    edge(a,j,i);edge(j,k,i+1);edge(k,a,i+2);
   }
-  for(const e of edges.values())if(e){
-    const [a,j,k]=e,u=a*3,v=j*3,w=k*3;
+  // Only boundary edges need their oriented triple. Interior edges now
+  // cost one integer rather than a short-lived array per unique edge.
+  for(const e of edges.values())if(e>=0){
+    const base=e-e%3,a=src[e],j=src[base+(e+1)%3],k=src[base+(e+2)%3],u=a*3,v=j*3,w=k*3;
     const x=p[v]-p[u],y=p[v+1]-p[u+1],z=p[v+2]-p[u+2];
     const sx=p[w]-p[u],sy=p[w+1]-p[u+1],sz=p[w+2]-p[u+2];
     const along=(x*sx+y*sy+z*sz)/(x*x+y*y+z*z||1);

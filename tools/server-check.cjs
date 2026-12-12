@@ -1,9 +1,10 @@
 const path=require('node:path');
+const {createHash}=require('node:crypto');
 const {fixture,controls,actions,assert}=require('./preload-fixture.cjs');
 
 module.exports=async ctx=>{
   const {call,run,ready,capture,folder,webRoot,offlineViewer,errors,remoteRequests}=ctx;
-  const net=await fixture(webRoot),{manifest,rows}=net;
+  const net=await fixture(webRoot),{manifest,rows,kernel}=net;
   try{
     for(const [entry,packages] of Object.entries(manifest.pages)){
       const startup=new Set(packages);
@@ -14,6 +15,25 @@ module.exports=async ctx=>{
     const {until,open,progress,overview,clickTime}=await controls(ctx,net),screenshots={};
     async function photo(name,expression){
       await until(expression,name);const file=path.join(folder,name+'.png');await capture(file);screenshots[name]=path.basename(file);
+    }
+    // The production loader deliberately falls back to JS on failure. A
+    // completed transfer alone therefore does not establish Wasm execution.
+    async function proveKernel(route){
+      if(!kernel)return;
+      const before=rows.length;
+      const usage=await run(`(async()=>{
+        const app=serverAudit.scene.userData.lessonApp,metrics=app.scene.userData.batchMetrics;
+        await app.batches.whenSettled();
+        const start=metrics.kernelJobs||0;
+        await app.panels.set('radome',true,true);app.invalidate();
+        await new Promise(requestAnimationFrame);
+        await app.batches.whenSettled();
+        return {jobs:(metrics.kernelJobs||0)-start,fallbacks:metrics.kernelFallbacks||0,
+          arenaBytes:metrics.largestArena||0};
+      })()`);
+      assert(usage.jobs>0&&!usage.fallbacks&&usage.arenaBytes>0&&rows.length===before,
+        route+' did not reuse the warmed Wasm kernel '+JSON.stringify(usage));
+      kernel[route]=usage;
     }
     const corePaths=new Set(manifest.pages.viewer.map(key=>'/'+manifest.packs[key].path));
     const startupPaths=new Set(['/', '/index.html','/manifest.json',...corePaths]);
@@ -44,6 +64,7 @@ module.exports=async ctx=>{
     assert(preload.status==='complete'&&preload.prompts===0,'Warmup failed or displayed a foreground progress panel '+JSON.stringify(preload.phases));
     assert(preload.scene.sameTree&&['engine','maintenance','apron','hangar'].every(k=>preload.scene[k]===false),'Preload mounted geometry '+JSON.stringify(preload.scene));
     const expected=['peacock','maintenance','engine-core','hangar','apron-gse','liveries-extra'];
+    if(kernel)expected.push('kernel');
     assert(JSON.stringify(preload.phases.map(x=>x.key))===JSON.stringify(expected),'Queue priority');
     for(const [i,row] of preload.phases.entries())assert(row.startMs>=(i?preload.phases[i-1].endMs:preload.readyMs+345)&&row.endMs>=row.startMs,'Prefetch order/start time '+row.key);
     // Each resource must be present from this passive visit. All responses
@@ -75,6 +96,7 @@ module.exports=async ctx=>{
     await run("document.querySelector('[data-environment=studio]').click()");
     await until("document.querySelector('#viewport').dataset.activeEnvironment==='studio'",'studio after apron');
     assert(await run("!document.querySelector('#cad,#cad-note,img.fallback')&&!serverAudit.scene.children.some(o=>o.visible&&o.isLineSegments&&o.renderOrder===10)"),'Drawing UI leaked into the normal view');
+    await proveKernel('web');
     const engineStart=rows.length;
     await open(net.origin+'/engine.html');const engineProgress=await progress();
     await until("studyModules.warm.status==='complete'",'independent engine idle');
@@ -89,11 +111,19 @@ module.exports=async ctx=>{
     await until("['complete','incomplete'].includes(studyModules.warm.status)",'offline asset and module preparation');
     const offlineWarm=await run("({status:studyModules.warm.status,steps:studyModules.warm.steps,prompts:serverAudit.prompts,apronRegistered:!!studyModules.url('apron-controller'),apronStreamConsumed:!document.getElementById('offline-apron')})");
     assert(offlineWarm.status==='complete'&&!offlineWarm.prompts&&offlineWarm.apronRegistered&&offlineWarm.apronStreamConsumed,'Offline queue '+JSON.stringify(offlineWarm));
+    assert(JSON.stringify(offlineWarm.steps.map(x=>x.key))===JSON.stringify(expected),'Offline warm queue differs from web');
+    const rustMarker='!!document.querySelector(\'meta[name="geometry-kernel"]\')';
+    const embedded=await run("document.getElementById('kernel/kernel-lod')?.textContent||''");
+    assert((await run(rustMarker))===!!kernel&&!!embedded===!!kernel,'Offline geometry kernel variant');
+    if(kernel)assert(createHash('sha256').update(Buffer.from(embedded,'base64')).digest('hex')===kernel.sha256,
+      'Standalone and web Wasm payloads differ');
+    await proveKernel('offline');
     await open(new URL('CFM56-7B 发动机剖视.html',offlineViewer).href);const offlineEngineProgress=await progress();
+    assert(!await run(rustMarker+"||!!document.getElementById('kernel/kernel-lod')"),'Kernel included in engine lesson');
     assert([offlineProgress,offlineEngineProgress].every(trace=>trace.some(r=>r.title==='解压离线模型'&&r.percent>0&&r.percent<=25)),'Missing measured offline progress');
     assert(remoteRequests.length===previous&&!errors.length,'Offline traffic or console errors');
     assert(!net.unexpected.length,'Unexpected HTTP targets: '+net.unexpected.join(', '));
-    return {startupBytes,coreBytes,limit:512000,contentLengthHeader:false,packHeaders,startup,browserEntries,workers,startupProgress,preload,warmClicks,features:warmClicks,unavailable,
+    return {startupBytes,coreBytes,limit:512000,contentLengthHeader:false,packHeaders,startup,browserEntries,workers,startupProgress,preload,warmClicks,features:warmClicks,unavailable,kernel,
       apron:{path:apronPath,bytes:manifest.packs['apron-gse'].bytes,startupRequests:0,activations:2,downloads:apronDownloads,independentEngineRequests:0},
       engineRequests,engineProgress,offlineProgress,offlineEngineProgress,offlineWarm,screenshots,unexpectedRequests:net.unexpected,consoleErrors:[...errors],offlineNetworkRequests:remoteRequests.length-previous};
   }finally{await net.close();}

@@ -124,7 +124,7 @@ function analyse(a){
     idle:{observedMs:a.idleEnd-a.end,frameInterval:summary(idleIntervals),timeSinceLastSubmissionMs:a.idleEnd-(idle.at(-1)?.t??a.end)}};
 }
 
-module.exports=async({run,call,ready,offlineViewer,folder,errors,remoteRequests})=>{
+module.exports=async({run,call,ready,offlineViewer,folder,errors,remoteRequests,trajectories=['orbit','zoom-stop','hd']})=>{
   fs.mkdirSync(folder,{recursive:true});
   const stack=process.env.NG_VERIFY_ANGLE||'swiftshader',src=x=>'('+x.toString()+')()';
   async function until(expression){
@@ -138,7 +138,7 @@ module.exports=async({run,call,ready,offlineViewer,folder,errors,remoteRequests}
   const htmlSha256=createHash('sha256').update(fs.readFileSync(fileURLToPath(offlineViewer))).digest('hex');
   const report={method:'browse-v2-per-submitted-frame',release:process.env.BROWSE_REVISION??(process.env.NG_PHASE15_BASELINE==='1'?'14.1':'15'),
     runId:process.env.BROWSE_RUN_ID,htmlSha256,stack,browsing:{}};
-  for(const id of ['orbit','zoom-stop','hd']){
+  for(const id of trajectories){
     const url=offlineViewer+'?environment=studio&livery='+ (id==='zoom-stop'?'peacock':'plain')+'&browseStudy='+id;
     await call('Page.navigate',{url});await until('location.href==='+JSON.stringify(url));await ready();
     await run(src(installCameraProbe));await run("document.querySelector('[data-photo=quarter]').click()");await until('inspection.scene&&inspection.orbit');

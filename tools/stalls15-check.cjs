@@ -233,3 +233,4 @@ module.exports=async(context)=>{
 };
 
 module.exports.drawWitness=drawWitness;
+module.exports.motionProbe={instrument,watch};

@@ -9,6 +9,8 @@ import re
 import shutil
 import subprocess
 
+import build_kernel
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 AIRFRAME = "737-800 三维研习室.html"
@@ -64,6 +66,10 @@ def alias(path):
 def minify(source, compiler, loader="js", *, module=False):
     flags = ["--loader=" + loader, "--minify", "--charset=utf8", "--legal-comments=inline"]
     if loader == "js":
+        if "__AIRFRAME_RUST_LOD__" in source:
+            # Only the optional Worker bridge uses this compile-time switch.
+            enabled = os.environ.get("AIRFRAME_RUST_LOD") == "1"
+            flags += ["--tree-shaking=true", "--define:__AIRFRAME_RUST_LOD__=" + str(enabled).lower()]
         # Public exports, object properties, and class/function names are part
         # of the runtime API (including workers loaded through data: URLs).
         flags += ["--target=es2022", "--keep-names"]
@@ -110,8 +116,10 @@ def dependencies(entry, minifier, *, web=False):
     return modules, assets
 
 
-def page_template(page_name, entry, mode, esbuild):
+def page_template(page_name, entry, mode, esbuild, *, kernel=False):
     page = (DIST / page_name).read_text(encoding="utf-8")
+    if kernel and entry == "viewer.js":
+        page = page.replace("</head>", build_kernel.META + "\n</head>")
     page = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
                   lambda m: "<style>" + minify((DIST / m[1]).read_text(encoding="utf-8"), esbuild, "css") + "</style>", page)
     page = re.sub(r'<script type="importmap">.*?</script>', "", page, flags=re.S)
@@ -151,8 +159,12 @@ Derived outlines are available under the same license. Airline names and marks b
 
 
 def build(page_name, entry, output, esbuild):
-    page = page_template(page_name, entry, "offline", esbuild)
+    kernel = build_kernel.optional_kernel() if entry == "viewer.js" else None
+    page = page_template(page_name, entry, "offline", esbuild, kernel=kernel is not None)
     modules, assets = dependencies(entry, esbuild)
+    if kernel is not None:
+        # Standalone's assetUrl reads a separate gzip block after first paint.
+        assets[build_kernel.ASSET] = packed(kernel)
     # Artwork is already compressed. Keep each sheet in its own block so
     # reading the startup module dictionary never decodes it on the main path.
     if entry == "viewer.js":

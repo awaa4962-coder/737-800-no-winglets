@@ -3,6 +3,19 @@ import {submit} from './workers/pool.js';
 import {batchLodURL} from './workers/batch-lod.js';
 import {installMotionBatchShadow,warmMotionCaster} from './motion-shadow.js';
 
+let wasm;
+export async function warmGeometryKernel(load){
+  if((typeof __AIRFRAME_RUST_LOD__==='undefined'||__AIRFRAME_RUST_LOD__)&&globalThis.WebAssembly&&globalThis.Worker){
+    try{
+      const url=await load.assetUrl('kernel/kernel-lod','application/wasm');
+      const module=await WebAssembly.compile(await (await fetch(url)).arrayBuffer());
+      // Probe cloning before dispatch. A blocked or incompatible optional
+      // module must never cancel a queued JS reduction.
+      wasm=structuredClone(module);
+    }catch{wasm=null;}
+  }
+}
+
 // Original nodes retain their geometry, names and local pivots for inspection,
 // animation and ray casting. Render only compatible opaque surfaces together.
 // Aliasing their draw material only during Three's public scene render hooks
@@ -472,9 +485,14 @@ export function installAirframeBatches(root,scene,tier='software') {
     const segments=new Uint32Array(b.segments.length*2);
     b.segments.forEach((s,i)=>{segments[2*i]=s.start;segments[2*i+1]=s.count;});
     pendingLOD.add(b);
-    submit('batchLOD',{url:batchLodURL,positions:g.position.array,normals:g.normal?.array,
+    submit('batchLOD',{url:batchLodURL,wasm,positions:g.position.array,normals:g.normal?.array,
       uv:g.uv?.array,color:g.color?.array,colorSize:g.color?.itemSize,indices:b.staticIndices,slots,segments},
     {canContinue:live}).then(answer=>{
+      if(answer.kernelFailed){wasm=null;stats.kernelFallbacks=(stats.kernelFallbacks||0)+1;}
+      if(answer.arenaBytes){
+        stats.kernelJobs=(stats.kernelJobs||0)+1;
+        stats.largestArena=Math.max(stats.largestArena||0,answer.arenaBytes);
+      }
       if(!live()||!answer.indices){if(!live())stats.staleWorkerResults++;pendingLOD.delete(b);notifyWaiters();return;}
       lodResults.set(b,()=>{
       if(!live()){stats.staleWorkerResults++;return;}

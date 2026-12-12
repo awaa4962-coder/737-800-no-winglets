@@ -89,6 +89,7 @@ function pageProbe(drawWitness){
       }
       if(main&&args[2]===app.nav.camera&&r.getRenderTarget()===null){
         main=false;const f=w.result(),row={...snapshot(),sceneSubmitMs:performance.now()-frameTime,
+          coldStepMs:app.engineSection.stats?.coldStepMs??null,coldStepMaxMs:app.engineSection.stats?.coldStepMaxMs??null,
           membershipMs:scene.userData.batchMetrics?.firstFrameMembershipMs??null,
           mainFrameCompile:mainCounts.compile-frameCounts.compile,mainFrameLink:mainCounts.link-frameCounts.link,witness:f.flags};
         data.frames.push(row);
@@ -144,7 +145,7 @@ function pageProbe(drawWitness){
 const source='('+pageProbe.toString()+')('+witness.toString()+')';
 async function test(ctx){
   const {run,call,folder,offlineViewer}=ctx;
-  const version=process.env.NG_PHASE15_BASELINE==='1'?'14.1':'15',stack=process.env.NG_VERIFY_ANGLE||'swiftshader';
+  const version=process.env.BROWSE_REVISION??(process.env.NG_PHASE15_BASELINE==='1'?'14.1':'15'),stack=process.env.NG_VERIFY_ANGLE||'swiftshader';
   await call('Page.addScriptToEvaluateOnNewDocument',{source});
   await call('Emulation.setDeviceMetricsOverride',{width:1094,height:828,deviceScaleFactor:1,mobile:false});
   await call('Page.navigate',{url:offlineViewer});
