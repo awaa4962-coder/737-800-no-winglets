@@ -5,6 +5,10 @@ use super::{wing_point, Builder, Part, Point};
 use contracts::{station, world, MeshData, MeshRange};
 use geometry::{cross, length, sub, unit};
 
+mod lettering;
+mod upper;
+pub(super) use upper::moving;
+
 type XY = [f64; 2];
 type Rect = [f64; 4];
 const PLATE: Rect = [4., 116., 155., 75.];
@@ -31,17 +35,7 @@ pub fn atlas() -> Vec<u8> {
         ("NO STEP", 546, 36, 6, 0xa23836),
         ("DO NOT WALK OUTSIDE THIS AREA", 382, 144, 4, 0x9b3735),
     ] {
-        let left = x - (text.len() * 6 - 1) * s / 2;
-        for (i, ch) in text.bytes().enumerate() {
-            let bits = geometry::glyph(ch);
-            for (col, v) in bits.iter().enumerate() {
-                for row in 0..7 {
-                    if v & (1 << row) != 0 {
-                        draw(left + (6 * i + col) * s, y + row * s - 7 * s / 2, s, s, c);
-                    }
-                }
-            }
-        }
+        lettering::print(&mut draw, text, x, y, s, c);
     }
     for (i, c) in [0x83908e, 0x424c4c, 0xa3423a, 0x849696, 0xa3b0ad, 0x374849]
         .into_iter()
@@ -49,6 +43,9 @@ pub fn atlas() -> Vec<u8> {
     {
         draw(6 + 36 * i, 201, 21, 21, c);
     }
+    // Two staggered fastener rows, one countersunk screw, and a dark
+    // forward inspection plug. No extra bitmap or sampler on the aircraft.
+    upper::atlas(&mut draw);
     bytes
 }
 #[derive(Clone, Copy)]
@@ -77,6 +74,9 @@ impl Vertex {
     fn emit(self, b: &mut Builder, rect: Option<Rect>) -> u32 {
         let [u, v] = self.uv;
         let uv = if let Some([x, y, w, h]) = rect {
+            // Sample the centre of a solid chip. Mapping the whole chip across
+            // a hairline selected transparent mip levels at grazing angles.
+            let (u, v) = if w == 14. { (0.5, 0.5) } else { (u, v) };
             [
                 (x + 1. + u * (w - 2.)) / 512.,
                 1. - (y + 1. + v * (h - 2.)) / 512.,
@@ -204,6 +204,11 @@ impl<'a> Chart<'a> {
                     0.5 + (x * v[1] - z * v[0]) / det,
                     0.5 + (z * u[0] - x * u[1]) / det,
                 ];
+                if matches!(kind, "registration" | "airline") {
+                    // The trailing edge changes sweep near the aileron. Keep
+                    // the label centred on the local 41% chord throughout.
+                    a.uv[1] = 0.5 + (a.p[0] - self.x(a.p[2].abs(), 0.41)) / 25.;
+                }
                 a
             });
             let mut p = clip(&q, |a| a.uv[0]);
@@ -243,27 +248,37 @@ impl<'a> Chart<'a> {
         );
     }
     fn decals(&self, out: &mut Sheet) {
-        for z in [
-            139., 173., 206., 241., 276., 311., 346., 381., 416., 451., 486., 521., 556., 586.,
-        ] {
-            let f = 1. - (z - 139.) / 1450.;
-            self.stamp(
-                out,
-                "manhole",
-                [2., 2., 230., 108.],
-                [z, 0.59, 25. * f, 14. * f],
-                false,
-            );
+        upper::fixed(self, out);
+        // One stick on the skin and seven on removable covers. The surge
+        // tank vent has its own actual throat, rather than an oval decal.
+        for i in 0..23 {
+            let [x, z, w, h] = tank_station(i);
+            if i != 19 {
+                self.print(
+                    out,
+                    "manhole",
+                    [2., 2., 230., 108.],
+                    false,
+                    [[x, z], [0., self.s * (h - 0.24)], [w - 0.24, 0.]],
+                );
+            }
+            if has_stick(i) {
+                self.print(
+                    out,
+                    "drip",
+                    [238., 2., 86., 86.],
+                    false,
+                    [[x, z], [0., self.s * 4.3], [4.3, 0.]],
+                );
+            }
         }
-        for z in [151., 232., 309., 397., 484., 560.] {
-            self.stamp(
-                out,
-                "drip",
-                [238., 2., 86., 86.],
-                [z, 0.34, 5.4, 5.4],
-                false,
-            );
-        }
+        self.stamp(
+            out,
+            "drip",
+            [238., 2., 86., 86.],
+            [139., 0.26, 4.3, 4.3],
+            false,
+        );
         for z in [135., 220., 385.] {
             self.stamp(
                 out,
@@ -279,60 +294,9 @@ impl<'a> Chart<'a> {
         for z in [167., 231., 368., 492.] {
             self.stamp(out, "upper-inspection", PLATE, [z, 0.27, 13., 7.], true);
         }
-        for c in [0.185, 0.485] {
-            for k in 0..15 {
-                let z = 130. + 34. * k as f64;
-                self.rule(
-                    out,
-                    "spar-joint",
-                    [self.x(z, c), z],
-                    [self.x(z + 34., c), z + 34.],
-                    0.085,
-                    4.,
-                );
-            }
-        }
-        for z in [
-            147., 180., 215., 248., 282., 316., 350., 384., 418., 452., 486., 520., 554., 588.,
-            622.,
-        ] {
-            self.rule(
-                out,
-                "rib-joint",
-                [self.x(z, 0.185), z],
-                [self.x(z, 0.485), z],
-                0.065,
-                4.,
-            );
-        }
-        for [a, b] in [
-            [[586., 85.], [652., 93.]],
-            [[652., 93.], [704., 96.]],
-            [[586., 121.], [650., 128.]],
-            [[650., 128.], [704., 132.]],
-        ] {
-            self.rule(out, "exit-walkway", a, b, 0.55, 28.);
-        }
-        for [a, b] in [
-            [[689., 133.], [693., 153.]],
-            [[693., 153.], [707., 155.]],
-            [[707., 155.], [703., 135.]],
-        ] {
-            self.rule(out, "no-step-border", a, b, 0.27, 52.);
-        }
-        self.print(
-            out,
-            "walk",
-            [4., 326., 502., 36.],
-            true,
-            [[644.5, 123.1], [27., 2.67], [0., self.s * 2.5]],
-        );
-        for z in [143., 211., 377., 489.] {
-            let dim = if z == 143. {
-                [z, 0.69, 13., 3.2]
-            } else {
-                [z, 0.48, 9., 2.6]
-            };
+        for z in [157., 212., 369., 491.] {
+            // Inboard fixed skin extends much further aft of the spar.
+            let dim = [z, if z < 180. { 0.679 } else { 0.568 }, 7.9, 1.83];
             self.stamp(out, "noStep", [265., 250., 199., 43.], dim, true);
         }
         self.stamp(
@@ -350,10 +314,68 @@ impl<'a> Chart<'a> {
             true,
         );
     }
+    /// The upper starboard and lower port skins carry the registration.
+    /// The other two faces read in the opposite span direction. Clip to the
+    /// same facets as the service markings, with one half of the label per face.
+    fn lettering(&self, out: &mut Sheet) {
+        let a = self.x(287., 0.41);
+        let b = self.x(478., 0.41);
+        for top in [true, false] {
+            let hand = if top { -self.s } else { self.s };
+            self.print(
+                out,
+                if hand > 0. { "registration" } else { "airline" },
+                [-1., if hand > 0. { -1. } else { 255. }, 514., 258.],
+                top,
+                [
+                    [(a + b) * 0.5, 382.5],
+                    [hand * (b - a), hand * 191.],
+                    [25., 0.],
+                ],
+            );
+        }
+    }
 }
 
 // Cut four trapezoids successively from the lower skin. Preserve the exact
 // host intersection for every edge vertex, including contour changes on ribs.
+pub fn has_stick(i: usize) -> bool {
+    matches!(i, 1 | 4 | 7 | 10 | 12 | 14 | 16)
+}
+/// Wing stations run along the swept spar. Register the spanwise
+/// projection to the existing surge-tank inlet and keep the oval ends
+/// inside the fixed skin ahead of the flap break.
+pub fn tank_station(i: usize) -> [f64; 4] {
+    let ws = [
+        168., 192., 216., 265., 290., 313., 337., 367., 390., 417., 443., 470., 496., 523., 549.,
+        576., 602., 629., 655., 679., 703., 727., 748.,
+    ][i];
+    let z = match i {
+        20 => 624.,
+        21 => 641.,
+        22 => 657.,
+        _ => 604. + (ws - 679.) * 0.893,
+    };
+    let x = station(wing_point(
+        z,
+        if i == 19 {
+            0.47
+        } else if i < 11 {
+            0.365
+        } else {
+            0.455
+        },
+        1.,
+        false,
+    ))[0];
+    if i >= 21 {
+        [x, z, 8., 12.]
+    } else if i == 19 {
+        [x, z, 20., 13.]
+    } else {
+        [x, z, if i < 13 { 10. } else { 8. }, 18.]
+    }
+}
 fn vent(b: &mut Builder, out: &mut Sheet, s: f64) {
     let x0 = station(wing_point(604., 0.47, s, false))[0] - 8.3;
     let sections = [
@@ -451,14 +473,20 @@ fn vent(b: &mut Builder, out: &mut Sheet, s: f64) {
     }
 }
 
-pub(super) fn add_wing(host: &mut Builder, s: f64, hand: &str) -> Part {
+pub(super) fn add_wing(host: &mut Builder, s: f64, hand: &str) -> [Part; 2] {
     let mut sheet = Sheet::default();
-    Chart::new(&host.mesh, s).decals(&mut sheet);
+    let mut marks = Sheet::default();
+    let chart = Chart::new(&host.mesh, s);
+    chart.decals(&mut sheet);
+    chart.lettering(&mut marks);
     vent(host, &mut sheet, s);
     let mut part =
         Part::new(format!("wing-etch/{hand}"), sheet.b.finish(), 0xc9ced3).finish(0.39, 0.08);
     part.ranges = sheet.ranges;
-    part
+    let mut ink =
+        Part::new(format!("wing-mark/{hand}"), marks.b.finish(), 0xffffff).finish(0.5, 0.);
+    ink.ranges = marks.ranges;
+    [part, ink]
 }
 
 // Use each fairing's own parameter grid, not a projected rectangle in space.
@@ -489,12 +517,25 @@ pub(super) fn fairing(b: &mut Builder, first: usize, rows: usize, length: f64) {
                         normal = geometry::scale(normal, -1.);
                     }
                     let (x, z) = (lo, hi);
-                    for [xl, xh, yl, yh] in [
+                    let surround = [
                         [x, z, y0, y0 + dy],
                         [x, z, y1 - dy, y1],
                         [x, x + dx, y0 + dy, y1 - dy],
                         [z - dx, z, y0 + dy, y1 - dy],
-                    ] {
+                    ];
+                    let screws = [0.09, 0.5, 0.91].into_iter().flat_map(|f| {
+                        let u = x + (z - x) * f;
+                        [y0 + 0.19, y1 - 0.19]
+                            .map(move |v| [u - 2. * dx, u + 2. * dx, v - 0.055, v + 0.055])
+                    });
+                    for [xl, xh, yl, yh] in surround.into_iter().chain(screws) {
+                        if xh < i as f64
+                            || xl > i as f64 + 1.
+                            || yh < j as f64
+                            || yl > j as f64 + 1.
+                        {
+                            continue;
+                        }
                         let mut poly = clip(&tri, |v| v.uv[0] - xl);
                         poly = clip(&poly, |v| xh - v.uv[0]);
                         poly = clip(&poly, |v| v.uv[1] - yl);
@@ -504,9 +545,8 @@ pub(super) fn fairing(b: &mut Builder, first: usize, rows: usize, length: f64) {
                         }
                         for v in &mut poly {
                             v.p = geometry::add(v.p, geometry::scale(normal, 0.024));
-                            let bevel = unit(cross(normal, [1., 0., 0.]));
-                            v.n = unit(geometry::add(normal, geometry::scale(bevel, 2.4)));
-                            v.uv = [0.; 2];
+                            v.n = normal;
+                            v.uv = [-4., 0.];
                         }
                         polygon(b, &poly, None, 0.);
                     }
@@ -544,7 +584,8 @@ mod tests {
     }
     #[test]
     fn counts_orientation_and_recess() {
-        assert_eq!(atlas().len(), 768 * 224 * 4);
+        let bitmap = atlas();
+        assert_eq!(bitmap.len(), 768 * 224 * 4);
         let parts = crate::build(&[]);
         for (hand, s) in [("l", 1.), ("r", -1.)] {
             let part = parts
@@ -556,9 +597,23 @@ mod tests {
                 .find(|p| p.id == format!("wing/{hand}"))
                 .unwrap();
             let m = &part.mesh;
+            for r in part.ranges.iter().filter(|r| {
+                matches!(
+                    r.inspect_id.as_str(),
+                    "spar-joint" | "rib-joint" | "exit-walkway" | "no-step-border"
+                )
+            }) {
+                let ids = &m.indices[r.start as usize..(r.start + r.count) as usize];
+                let [u, v] = m.uvs[ids[0] as usize];
+                assert!(ids.iter().all(|&i| m.uvs[i as usize] == [u, v]));
+                let x = (u * 768.) as usize;
+                let y = ((512. * (1. - v) - 248.) * 1.5) as usize;
+                assert_eq!(bitmap[4 * (768 * (223 - y) + x) + 3], 255);
+            }
             for (id, n, sign) in [
-                ("manhole", 14, -1.),
-                ("drip", 6, -1.),
+                ("exit-arrow", 2, 1.),
+                ("manhole", 22, -1.),
+                ("drip", 8, -1.),
                 ("drain", 3, -1.),
                 ("slat-inspection", 8, -1.),
                 ("filler", 1, 1.),
@@ -608,6 +663,44 @@ mod tests {
                 m.indices.len() / 3,
                 part.ranges.len()
             );
+        }
+    }
+
+    #[test]
+    fn wing_labels_cover_both_skins_without_mirroring() {
+        let parts = crate::build(&[]);
+        for (hand, side) in [("l", 1.), ("r", -1.)] {
+            let marks = parts
+                .iter()
+                .find(|p| p.id == format!("wing-mark/{hand}"))
+                .unwrap();
+            assert_eq!(marks.ranges.len(), 2);
+            for range in &marks.ranges {
+                let reg = range.inspect_id == "registration";
+                let direction = if reg { 1. } else { -1. };
+                let upper = side * direction < 0.;
+                let mut area = 0.;
+                let ids =
+                    &marks.mesh.indices[range.start as usize..(range.start + range.count) as usize];
+                for f in ids.as_chunks::<3>().0 {
+                    let [a, b, c] = f.map(|i| Vertex::read(&marks.mesh, i));
+                    for pt in [a, b, c] {
+                        let z = pt.p[2] * side;
+                        let [u, v] = pt.uv;
+                        assert!((u - (0.5 + direction * (z - 382.5) / 191.)).abs() < 1e-5);
+                        assert!((v - if reg { 0.75 } else { 0.25 }).abs() <= 0.25001);
+                        assert_eq!(pt.n[1] > 0., upper);
+                    }
+                    let det = (b.uv[0] - a.uv[0]) * (c.uv[1] - a.uv[1])
+                        - (c.uv[0] - a.uv[0]) * (b.uv[1] - a.uv[1]);
+                    assert!(det > 0., "mirrored {hand}: {}", range.inspect_id);
+                    area += det / 2.;
+                }
+                assert!(
+                    (area - 0.5).abs() < 1e-5,
+                    "missing or duplicated label area {area}"
+                );
+            }
         }
     }
 }

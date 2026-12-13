@@ -32,8 +32,11 @@ vec3 wingEngraving(vec2 p){
     if(cap && d < -1.5){
       // Machined cap inside the annular gasket. The inset folding handle is
       // surrounded by its pocket, with separate shaded bevel and bright lip.
-      coverage=1.;metal=.91;
-      tone=mix(.51+.08*l.y,.095,wingStroke(d+5.2,.92,aa));
+      coverage=1.;metal=.76;
+      float seal=wingStroke(d+4.7,1.5,aa);
+      float bevel=wingStroke(d+8.,1.3,aa);
+      tone=mix(.24+.065*l.y+.04*l.x,.035,seal);
+      tone=mix(tone,.38-.24*l.y,bevel);
     }
     if(recess>0. || lip>0.){
       coverage=max(coverage,max(recess,lip));metal=max(metal,max(lip,pull));

@@ -107,7 +107,11 @@ body.bench-collapsed #bench-collapse svg {transform:scaleX(-1)}
 .bench-tabs {width:100%}.bench-tabs button {flex:1;padding:6px 8px}
 .bench-scroll {overflow-y:auto;min-height:0;flex:1;padding:0 14px 16px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .finish-row {display:flex;align-items:center;justify-content:space-between;gap:10px}
-.finish-row {padding:10px 4px;color:var(--secondary);font-size:12px}
+.finish-row {padding:5px 4px;color:var(--secondary);font-size:12px;flex-wrap:wrap}
+.quality-control,.reflection-control {display:flex;align-items:center;gap:7px}
+.quality-control {margin-right:auto}
+.quality-control select {font-size:13px;font-weight:550;color:var(--ink);padding:4px 7px;min-height:30px}
+.quality-control select:hover {border-color:var(--accent)}
 .switch-track {position:relative;display:inline-flex;align-items:center;flex-shrink:0;width:34px;height:19px;padding:3px;border-radius:var(--pill);background:var(--muted)}
 .switch-track i {display:block;width:13px;height:13px;background:white;border-radius:50%;transition:transform .18s}
 .switch-track[aria-checked=true] {background:var(--accent)}.switch-track[aria-checked=true] i {transform:translateX(15px);background:var(--on-accent)}
@@ -134,12 +138,15 @@ h4 {font-size:13px;margin:12px 0 6px}
 .training-note,.lesson-description,.engine-lab p,.readout p {margin:6px 0;font-size:13px;line-height:1.55}
 #environment-note:empty {display:none}
 #environment-note:not(:empty) {display:block;margin:0 0 9px}
-.panel-filter,.panel-actions,#panel-items>div,.surface-foot {display:flex;gap:7px;align-items:center}
+.panel-filter,.panel-actions,:is(#panel-items,.access-list)>div,.surface-foot {display:flex;gap:7px;align-items:center}
 .panel-filter {font-size:13px}.panel-filter select,.panel-actions button {min-width:0;flex:1}
 .panel-actions {margin:8px 0}
-#panel-items>div {border-bottom:1px solid var(--line);justify-content:space-between;min-height:36px}
-#panel-items [data-panel-id] {flex:1;text-align:left;background:transparent;color:var(--on-active);padding-inline:0}
-#panel-items [data-panel-toggle] {flex:none;padding:3px 8px;font-size:12px}
+#travel-inspector:not([hidden]){display:grid;grid-template-columns:auto minmax(0,1fr) 3.6ch;align-items:center;gap:10px;padding:4px 12px;margin:3px 0 7px;background:var(--active);color:var(--on-active);border-radius:8px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+#travel-input{width:100%;min-width:0;height:32px;margin:0;accent-color:var(--accent);touch-action:pan-y;cursor:ew-resize}
+#travel-percent{text-align:right}
+:is(#panel-items,.access-list)>div {border-bottom:1px solid var(--line);justify-content:space-between;min-height:36px}
+:is(#panel-items,.access-list) [data-panel-id] {flex:1;text-align:left;background:transparent;color:var(--on-active);padding-inline:0}
+:is(#panel-items,.access-list) [data-panel-toggle] {flex:none;padding:3px 8px;font-size:12px}
 #panel-feedback,.lesson-meta,.kicker,.micro {font-size:11px;font-weight:650;color:var(--muted)}
 .kicker,.micro {letter-spacing:.07em;margin:0 0 4px}
 .catalog-search {display:grid;gap:6px;font-size:13px}.catalog-search input {width:100%}.catalog-links {padding-top:7px}.catalog-links button {background:var(--recess)}
@@ -369,3 +376,8 @@ body.clean-view #exit-clean:is(:focus-visible,:hover) {opacity:1}
 #mobile-tools {display:flex;flex-wrap:wrap;gap:5px}
 #mobile-tools button {background:var(--recess)}
 @media(max-width:640px){#tools-dock{display:none}#status{bottom:calc(var(--sheet-height) + 14px);left:8px;font-size:12px}#walk-panel #walk-run{display:block;font-size:11px;padding:4px 6px}#walk-status{max-width:33vw}.walking #status{left:94px;max-width:calc(100% - 140px)}}
+
+.access-bank {margin-top:6px;border-top:1px solid var(--line)}
+.access-bank>summary {padding:10px 2px;font-weight:600;font-size:13px;cursor:pointer}
+.access-list [aria-pressed=true][data-panel-id]{color:var(--accent);font-weight:700}
+.access-list>div{gap:4px}

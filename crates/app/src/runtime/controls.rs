@@ -37,7 +37,11 @@ impl Controls {
         if t == 0. {
             return;
         }
-        let side = if id.ends_with("/l") || id.ends_with("-left") || id.contains("main-l") {
+        let side = if base.starts_with("53")
+            || id.ends_with("/l")
+            || id.ends_with("-left")
+            || id.contains("main-l")
+        {
             1.
         } else {
             -1.
@@ -67,9 +71,13 @@ impl Controls {
                 | "slat"
                 | "leading"
                 | "wing-etch"
+                | "wing-mark"
                 | "pressure-refuel"
         ) || base.starts_with("flap-")
             || base.starts_with("track-")
+            || base.starts_with("530")
+            || base.starts_with("53")
+            || base.starts_with("63")
             || base.starts_with("spoiler-")
         {
             [0., 2.8, side * 4.5]
@@ -84,17 +92,33 @@ impl Controls {
     }
 }
 impl Runtime {
+    pub(super) fn latch_hatches(&mut self) {
+        for r in &mut self.panels[17..25] {
+            *r = Ramp::default();
+        }
+    }
     fn region(&mut self, open: bool) -> Result<(), String> {
         let which = host::field("#panel-scope");
         let active = |name: &str| which == "all" || which == name;
         let mut occupied = false;
-        for k in 0..23 {
+        for k in 0..11 + service::PANELS.len() {
             let category = match k {
                 1..=4 => "cabin",
                 5..=8 => "overwing",
                 9..=10 => "cargo",
+                23..=27 => "equipment",
+                28..=35 => "small-cowl",
+                36.. => "tank",
                 _ => "service",
             };
+            if open
+                && category == "small-cowl"
+                && (which == "all"
+                    || self.interlock.active != Mode::Closed
+                    || self.interlock.wanted != Mode::Closed)
+            {
+                continue;
+            }
             if !active(category) {
                 continue;
             }
@@ -118,6 +142,7 @@ impl Runtime {
             r.target = if open { 1. } else { 0. };
         }
         if active("engine") {
+            self.latch_hatches();
             if open {
                 self.ensure_accessories()?;
             }
@@ -143,10 +168,8 @@ impl Runtime {
             }
             93 => self.region(v != 0.)?,
             94 => {
-                if v > 0. {
-                    self.ensure(19)?
-                }
-                self.panels[8].target = (v as f64 / 100.).clamp(0., 1.);
+                self.select_travel(78);
+                self.seek_travel(v)?;
             }
             95 => self.controls.trim = (v as f64 / 100.).clamp(-1., 1.),
             96 if v == 5. => self.lights = !self.lights,

@@ -7,6 +7,7 @@ mod browser {
         pub fn dom(p: *const u8, n: usize, k: *const u8, m: usize, v: *const u8, b: usize);
         pub fn field(p: *const u8, n: usize, out: *mut u8, capacity: usize) -> usize;
         pub fn error(p: *const u8, n: usize);
+        pub fn bay(index: usize, out: *mut u8, size: usize) -> usize;
         pub fn now_ms() -> f64;
         pub fn save_data() -> u32;
         pub fn request_asset(p: *const u8, n: usize, ticket: u32, foreground: u32);
@@ -180,4 +181,17 @@ mod tests {
         assert_eq!(recv.take(ptr, 2), Some(vec![0, 0]));
         assert_eq!(recv.take(ptr, 2), None);
     }
+}
+
+/// Synchronous copy only after the independently verified module is ready.
+/// Both calls are in one JS turn and the producer only exposes its packet.
+#[cfg(target_arch = "wasm32")]
+pub fn bay(index: usize) -> Option<Vec<u8>> {
+    let size = unsafe { browser::bay(index, std::ptr::null_mut(), 0) };
+    if size == 0 || size > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut data = vec![0; size];
+    let copied = unsafe { browser::bay(index, data.as_mut_ptr(), size) };
+    (copied == size).then_some(data)
 }

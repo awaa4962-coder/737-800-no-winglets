@@ -9,7 +9,7 @@ pub(super) struct Outline {
     current: Option<(u32, Draw)>,
 }
 fn applicable(a: u32) -> bool {
-    matches!(a,20..=30|70..=81)
+    matches!(a,20..=30|70..=81|401..=459)
 }
 fn contour(a: u32) -> Vec<Point> {
     if a == 20 {
@@ -40,7 +40,7 @@ fn contour(a: u32) -> Vec<Point> {
             }
         }
     } else {
-        let p = &service::PANELS[(a - 70) as usize];
+        let p = &service::PANELS[service::index(a)];
         let ring = p.contour();
         for (i, &[x, y]) in ring.iter().enumerate() {
             let [u, v] = ring[(i + 1) % ring.len()];
@@ -112,13 +112,17 @@ mod tests {
     }
     #[test]
     fn contours_follow_openings() {
-        for a in (20..=30).chain(70..=81) {
+        for a in (20..=30).chain(70..=81).chain(401..=459) {
             let pts = contour(a);
             assert!(pts.len() >= 16);
             assert!(geometry::length(geometry::sub(pts[0], *pts.last().unwrap())) < 1e-6);
-            assert!(pts
-                .windows(2)
-                .all(|p| geometry::length(geometry::sub(p[0], p[1])) < 0.35));
+            assert!(
+                pts.windows(2)
+                    .all(|p| geometry::length(geometry::sub(p[0], p[1])) < 0.35),
+                "{a} {:?}",
+                pts.windows(2)
+                    .find(|p| geometry::length(geometry::sub(p[0], p[1])) >= 0.35)
+            );
         }
     }
 }

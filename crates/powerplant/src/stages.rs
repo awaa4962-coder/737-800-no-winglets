@@ -100,10 +100,10 @@ fn spiral() -> Builder {
     }
     ink
 }
-pub(super) fn fan(out: &mut Vec<Part>, detail: bool) {
+pub(super) fn fan(out: &mut Vec<Part>) {
     let mut blade = Builder::new();
     let mut edge = Builder::new();
-    let rows = if detail { 8 } else { 6 };
+    let (rows, cols) = (8, 18);
     for k in 0..24 {
         let point = |f: f64, v: f64, back: bool| {
             let a = TAU * k as f64 / 24. + 0.135 * f - 0.038 * f * f - (0.487 - 0.123 * f) * v;
@@ -112,7 +112,6 @@ pub(super) fn fan(out: &mut Vec<Part>, detail: bool) {
                 + if back { thickness } else { -thickness };
             polar(study_x(x), mix(8.65, 30.15, f) * INCH, a)
         };
-        let cols = if detail { 18 } else { 12 };
         grid(&mut blade, rows, cols, true, true, |i, t| {
             point(i as f64 / rows as f64, 0.5 - 0.5 * (TAU * t).cos(), t > 0.5)
         });
@@ -123,6 +122,28 @@ pub(super) fn fan(out: &mut Vec<Part>, detail: bool) {
             p[0] -= 0.0007;
             p
         });
+    }
+    // The two removable spinner bands and their fasteners rotate with N1.
+    for [a, b] in [[6.03, 6.23], [8.95, 9.31]] {
+        sweep(
+            &mut blade,
+            &[a, b].map(|r| [hub_x(r) - 0.065 * INCH, r * INCH]),
+            64,
+        );
+    }
+    for (r, count, d) in [(5.65, 18, 0.13), (9.12, 32, 0.12)] {
+        for i in 0..count {
+            let p = polar(hub_x(r), r * INCH, TAU * i as f64 / count as f64);
+            // Follow the sloping cone at the second row.
+            let n = unit([-0.1 * INCH, 0., hub_x(r + 0.1) - hub_x(r)]);
+            let n = polar(n[0], n[2], TAU * i as f64 / count as f64);
+            edge.cylinder(
+                add(p, scale(n, -0.04 * INCH)),
+                add(p, scale(n, 0.07 * INCH)),
+                d * INCH,
+                6,
+            );
+        }
     }
     push(out, "rotor/fan", blade, 0x48484b, 0.63, 0.43);
     push(out, "rotor/leading-edge", edge, 0x9fa5ac, 0.4, 0.66);

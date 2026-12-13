@@ -61,12 +61,14 @@ fn roof(x: f64, s: f64) -> f64 {
         lo
     }
 }
-fn blade(b: &mut Builder, dark: &mut Builder, x: f64, s: f64, l: f64, h: f64) {
+fn blade(b: &mut Builder, dark: &mut Builder, x: f64, s: f64, l: f64, h: f64, center: f64) {
     let o = roof(x, s);
     let t = (roof(x + 1., s) - roof(x - 1., s)) / 2.;
-    let local = |dx: f64, z: f64, y: f64| [x + dx - s * y * t, o + t * dx + s * y, z];
-    dark.ellipsoid(local(0., 0., 0.06), [l * 0.54, 0.46, 1.75], 12);
-    b.ellipsoid(local(0., 0., 0.35), [l * 0.53, 0.69, 1.67], 12);
+    let width = (l / 14.).clamp(0.5, 1.);
+    let local =
+        |dx: f64, z: f64, y: f64| [x + dx - s * y * t, o + t * dx + s * y, center + z * width];
+    dark.ellipsoid(local(0., 0., 0.06), [l * 0.54, 0.46, 1.75 * width], 12);
+    b.ellipsoid(local(0., 0., 0.35), [l * 0.53, 0.69, 1.67 * width], 12);
     sweep(
         b,
         &[
@@ -156,7 +158,65 @@ fn nose(out: &mut Vec<Part>, dark: &mut Builder) {
         for y in [-1.21, 1.21] {
             dark.cylinder(q(0., y, 0.21), q(0., y, 0.32), 0.23, 12);
         }
+        for (x, y, w, h) in [
+            (70., 790., 3.8, 3.25),
+            (203.3, 818.8, 3.8, 3.25),
+            (1167.2, 791., 2.85, 1.85),
+        ] {
+            if x > 1100. && s > 0. {
+                continue;
+            }
+            let q = mount(x, y, s);
+            sweep(
+                &mut static_port,
+                &[
+                    [0., -0.12, w * 0.5, h * 0.5],
+                    [0., 0.13, w * 0.5, h * 0.5],
+                    [0., 0.17, w * 0.44, h * 0.44],
+                ],
+                &q,
+                s,
+            );
+            for dx in [-0.23, 0.23] {
+                for dy in [-0.68, 0., 0.68] {
+                    dark.cylinder(q(dx, dy, 0.13), q(dx, dy, 0.205), 0.135, 8);
+                }
+            }
+        }
         super::flightdeck::wiper(&mut wipers, s);
+        super::flightdeck::fasteners(&mut probes, s);
+    }
+    let q = mount(53., 810., 1.);
+    sweep(
+        &mut probes,
+        &[
+            [0., -0.12, 1.75, 1.025],
+            [0., 0.18, 1.75, 1.025],
+            [0., 0.21, 0.525, 0.485],
+            [0.18, 1.72, 0.43, 0.4],
+            [0.47, 3.8, 0.30, 0.27],
+        ],
+        q,
+        1.,
+    );
+    let oxygen = |i: usize, r: f64, z: f64| {
+        let (a, b) = (i as f64 * TAU / 24.).sin_cos();
+        let p = station(skin(94. + a * r, 779. + b * r, -1.));
+        add(p, [0., 0., -z])
+    };
+    for i in 0..24 {
+        static_port.quad(
+            oxygen(i, 1.45, -0.04),
+            oxygen(i + 1, 1.45, -0.04),
+            oxygen(i + 1, 1.32, 0.12),
+            oxygen(i, 1.32, 0.12),
+        );
+        dark.quad(
+            oxygen(i, 1.32, 0.12),
+            oxygen(i + 1, 1.32, 0.12),
+            oxygen(i + 1, 1.08, 0.06),
+            oxygen(i, 1.08, 0.06),
+        );
     }
     emit(out, "pitot-probe", probes, 0xcac6bc, 0.36, 0.52);
     emit(out, "aoa-vane", vane, 0xb8bebf, 0.36, 0.61);
@@ -292,25 +352,31 @@ fn wing(out: &mut Vec<Part>, dark: &mut Builder, strobe: &mut Builder) {
         } else {
             emit(out, "nav-light/green", lamp, 0x20b76e, 0.22, 0.07);
         }
-        // Lens and surround aligned to the leading edge, inboard of the Krueger.
-        let a = q(84., 0.);
-        let b = q(97., 0.);
-        let axis = unit(sub(b, a));
-        let front = unit([-axis[2].abs(), 0., s * axis[0]]);
-        let mid = scale(add(a, b), 0.5);
-        ellipse(dark, mid, axis, [8.4, 3.8, 1.25]);
-        ellipse(
-            &mut landing,
-            add(mid, scale(front, 0.55)),
-            axis,
-            [3.26, 3.35, 1.17],
-        );
-        ellipse(
-            &mut landing,
-            add(mid, scale(front, 0.87)),
-            axis,
-            [2.72, 2.69, 1.21],
-        );
+        // The bay replaces the rolled leading edge over the lens aperture.
+        // Its two optical units sit behind the lip, inside the airfoil.
+        let jamb = |z| {
+            let [a, b] = [false, true].map(|top| station(surfaces::leading(z, 0., s, top)));
+            let x = q(z, 0.)[0] + 12.;
+            [a, [x, a[1], a[2]], [x, b[1], b[2]], b]
+        };
+        for (a, b, rows) in surfaces::LAMP {
+            let mut prev = jamb(a);
+            for i in 1..=rows {
+                let next = jamb(mix_station(a, b, i as f64 / rows as f64));
+                let (p, q) = if s > 0. { (prev, next) } else { (next, prev) };
+                for k in 0..3 {
+                    dark.quad(p[k], q[k], q[k + 1], p[k + 1]);
+                }
+                prev = next;
+            }
+        }
+        for (z, r) in [(87.58, 2.45), (95.1, 3.5)] {
+            let [_, a, b, _] = jamb(z);
+            let base = scale(add(a, b), 0.5);
+            let lens = add(base, [-3.5, 0., 0.]);
+            dark.cylinder(add(base, [2.7, 0., 0.]), lens, r, 20);
+            landing.ellipsoid(lens, [0.7, r * 0.9, r * 0.9], 20);
+        }
         let [_, le, te] = sample(FIN, 949.).unwrap();
         let x = mix_station(le, te, 0.173);
         let z = sample(FINPLAN, x).unwrap()[1];
@@ -337,8 +403,10 @@ fn mix_station(a: f64, b: f64, t: f64) -> f64 {
     a + t * (b - a)
 }
 pub fn build() -> Vec<Part> {
+    fittings(Builder::new())
+}
+pub(super) fn fittings(mut dark: Builder) -> Vec<Part> {
     let mut out = vec![];
-    let mut dark = Builder::new();
     let mut strobe = Builder::new();
     let mut beacon = Builder::new();
     nose(&mut out, &mut dark);
@@ -346,12 +414,130 @@ pub fn build() -> Vec<Part> {
     wing(&mut out, &mut dark, &mut strobe);
     let mut dorsal = Builder::new();
     let mut ventral = Builder::new();
-    blade(&mut dorsal, &mut dark, 242., 1., 17., 11.);
-    blade(&mut ventral, &mut dark, 380., -1., 16., 10.2);
-    blade(&mut ventral, &mut dark, 950., -1., 16., 10.2);
+    blade(&mut dorsal, &mut dark, 242., 1., 17., 11., 0.);
+    blade(&mut dorsal, &mut dark, 928., 1., 8.6, 3.9, 0.);
+    for (x, z, l, h) in [
+        (380., 0., 16., 10.2),
+        (950., 0., 16., 10.2),
+        (310., 0., 5.2, 3.45),
+        (880., -1.6, 5.2, 3.45),
+        (437., 2.1, 7.5, 4.9),
+        (1019., 0., 7.5, 4.9),
+    ] {
+        blade(&mut ventral, &mut dark, x, -1., l, h, z);
+    }
+    for (x, s, w, d, h) in [
+        (210., 1., 5., 3.25, 1.),
+        (322., 1., 7.5, 6., 0.91),
+        (328., -1., 5.6, 3.9, 0.18),
+        (353., -1., 5.6, 3.9, 0.18),
+        (913., -1., 8.6, 2.9, 0.28),
+    ] {
+        let q = |dx, z, y| [x + dx, roof(x + dx, s) + s * y, z];
+        sweep(
+            if s > 0. { &mut dorsal } else { &mut ventral },
+            &[
+                [0., -0.25, w, d],
+                [0., h * 0.6, w, d],
+                [0., h, 0.85 * w, 0.85 * d],
+            ],
+            q,
+            -s,
+        );
+    }
+    for (x, z) in [(177., 14.), (1152., -15.)] {
+        // Follow the belly section at the actual lateral offset of the mast.
+        let [_, lo, hi, w] = sample(BODY, x).unwrap();
+        let y = lo + (hi - lo) * 0.5 * (1. - (1. - z * z / (w * w)).sqrt());
+        let q = |dx, dz, h| [x + dx, y - h, z + dz];
+        let base = ventral.mesh.positions.len();
+        sweep(
+            &mut ventral,
+            &[
+                [0., -1., 4.75, 1.45],
+                [0., 0.44, 4., 1.23],
+                [0.35, 2., 3.8, 1.16],
+                [1.1, 3.55, 3.4675, 1.0585],
+                [1.92, 5.2, 2.85, 0.87],
+                [2.67, 6.9, 2.47, 0.754],
+                [3.7, 8.5, 2.09, 0.64],
+            ],
+            q,
+            1.,
+        );
+        // Each loft band is made of sixteen independent quads. The bright
+        // stencil follows the facet planes on the middle red band.
+        for i in [1, 3, 5] {
+            let start = base + 64 * i;
+            ventral.mesh.uvs[start..start + 64].fill([-5., 0.]);
+        }
+        for side in [-1., 1.] {
+            let pt = |u: f64, v: f64| {
+                let t = (1.1 - v) / 1.65;
+                let w = mix_station(0.73, 0.60, t);
+                let dz =
+                    w * 1.45 - u.abs() * (1. - (PI / 8.).cos()) * 1.45 / ((PI / 8.).sin() * 4.75);
+                q(
+                    mix_station(1.1, 1.92, t) + u * side,
+                    side * (dz + 0.018),
+                    4.65 - v,
+                )
+            };
+            for (u, v, w, h) in [
+                (-0.91, 0., 0.09, 0.73),
+                (-0.51, 0., 0.09, 0.73),
+                (-0.71, 0., 0.4, 0.09),
+                (-0.17, 0., 0.09, 0.73),
+                (0.17, 0., 0.09, 0.73),
+                (0., 0.32, 0.34, 0.09),
+                (0., -0.32, 0.34, 0.09),
+                (0.69, 0.32, 0.52, 0.09),
+                (0.69, -0.01, 0.09, 0.7),
+            ] {
+                let (a, b) = (w * 0.5, h * 0.5);
+                ventral.quad(
+                    pt(u - a, v - b),
+                    pt(u + a, v - b),
+                    pt(u + a, v + b),
+                    pt(u - a, v + b),
+                );
+            }
+        }
+        sweep(
+            &mut dark,
+            &[[3.7, 8.49, 2.08, 0.63], [3.7, 8.62, 1.52, 0.46]],
+            q,
+            1.,
+        );
+    }
+    for s in [-1., 1.] {
+        for (x, y) in [(1272., 916.), (1288., 940.)] {
+            let q = |u, v, d| {
+                let [_, le, te] = sample(FIN, y + v).unwrap();
+                let p = station(surfaces::fin(y + v, (x + u - le) / (te - le), s));
+                add(p, [0., 0., s * d])
+            };
+            let path = [
+                [-5., -3.],
+                [-4., -4.],
+                [4., -4.],
+                [5., -3.],
+                [5., 3.],
+                [4., 4.],
+                [-4., 4.],
+                [-5., 3.],
+                [-5., -3.],
+            ]
+            .map(|[u, v]| q(u, v, 0.04));
+            dark.tube(&path, 0.14, 6);
+            for dx in [-4., 4.] {
+                dark.cylinder(q(dx, -2.8, 0.), q(dx, -2.8, 0.17), 0.22, 8);
+            }
+        }
+    }
     dorsal.ellipsoid([190., roof(190., 1.) + 0.2, 0.], [5.1, 0.96, 3.25], 12);
     for (x, s) in [(484., 1.), (695., -1.)] {
-        let y = roof(x, s);
+        let y = super::well_fairing(x, roof(x, s), 0.);
         dark.ellipsoid([x, y, 0.], [4.2, 0.57, 3.15], 12);
         beacon.ellipsoid([x, y + s * 0.44, 0.], [3.65, 1.83, 2.65], 16);
     }
@@ -369,9 +555,30 @@ fn inventory() {
         .iter()
         .map(|p| p.mesh.indices.len() / 3)
         .sum::<usize>();
-    assert!(n <= 50_000 && parts.len() <= 18);
+    assert!(n <= 50_000 && parts.len() <= 18, "{n}");
+    println!("{n} exterior triangles");
     for p in &parts {
         p.mesh.validate().unwrap()
+    }
+    let ports = parts.iter().find(|p| p.id == "external-trim").unwrap();
+    for (x, y, s) in [
+        (70., 790., 1.),
+        (70., 790., -1.),
+        (203.3, 818.8, 1.),
+        (203.3, 818.8, -1.),
+        (1167.2, 791., -1.),
+    ] {
+        let q = mount(x, y, s);
+        for dx in [-0.23, 0.23] {
+            for dy in [-0.68, 0., 0.68] {
+                let hole = world(q(dx, dy, 0.205));
+                assert!(ports
+                    .mesh
+                    .positions
+                    .iter()
+                    .any(|p| geometry::length(sub(hole, p.map(f64::from))) < 0.14 * INCH));
+            }
+        }
     }
     let probes = parts.iter().find(|p| p.id == "pitot-probe").unwrap();
     for (y, s) in [(823.63, 1.), (823.63, -1.), (811.63, -1.)] {

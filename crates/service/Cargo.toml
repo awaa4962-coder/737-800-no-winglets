@@ -12,3 +12,4 @@ path = "src/lib.rs"
 contracts.workspace = true
 geometry.workspace = true
 airframe.workspace = true
+powerplant.workspace = true

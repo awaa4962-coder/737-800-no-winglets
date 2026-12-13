@@ -97,16 +97,45 @@ fn interference(a: impl Iterator<Item = Triangle>, b: &[Triangle]) -> usize {
 }
 fn flight() -> Vec<Part> {
     let mut parts = airframe::build(&[]);
+    cabin::fit_doors(&mut parts);
+    let undercarriage = gear::build_with_body(&parts);
     for p in &mut parts {
         cabin::cut_window(p);
-        if p.id.starts_with("body/") || p.id.starts_with("wing/") {
+        if p.id.starts_with("wing/") {
+            gear::cut_wing_wells(&mut p.mesh);
+        } else if p.id.starts_with("body/") {
             gear::cut_wells(&mut p.mesh, true);
         }
     }
     service::cut_host(&mut parts);
-    parts.extend(gear::build_with_body(&parts));
+    parts.extend(undercarriage);
     parts.extend(cabin::frames());
     parts
+}
+#[test]
+fn liners_occlude_the_underside_of_the_upper_wing_skin() {
+    let parts = flight();
+    let well = at(&parts, "wheel-well-liner");
+    for side in ["l", "r"] {
+        let s = if side == "l" { 1. } else { -1. };
+        let wing = at(&parts, &format!("wing/{side}"));
+        for z in 61..=72 {
+            for x in [695., 703., 710., 716.] {
+                let a = m([x, 788., z as f64 * s]);
+                let b = m([x, 814., z as f64 * s]);
+                let first = |obj: &Part| {
+                    tris(obj, IDENTITY)
+                        .filter_map(|tri| hit(tri, a, b))
+                        .fold(f64::INFINITY, f64::min)
+                };
+                let (inner, outer) = (first(well), first(wing));
+                assert!(
+                    outer.is_finite() && inner < outer,
+                    "{side} x{x} z{z} {inner}/{outer}"
+                );
+            }
+        }
+    }
 }
 #[test]
 fn rejects_negative_fixtures() {
@@ -277,10 +306,19 @@ fn portals_and_keel() {
 fn panel_portals_and_material() {
     let parts = flight();
     let mut issues = vec![];
-    assert_eq!(service::PANELS.len(), 12);
+    assert_eq!(service::PANELS.len(), 71);
     for panel in service::PANELS {
+        if panel.engine() {
+            continue;
+        } // Separate local-coordinate rays for the two engine installations.
         let p = at(&parts, panel.id);
-        let host = if panel.id == "pressure-refuel" {
+        let host = if panel.tank() {
+            if panel.lateral() > 0. {
+                "wing/l"
+            } else {
+                "wing/r"
+            }
+        } else if panel.id == "pressure-refuel" {
             "wing/r"
         } else {
             "body/"
@@ -302,6 +340,10 @@ fn panel_portals_and_material() {
         let mut leaves = vec![p];
         if panel.id == "outflow-valve" {
             leaves.push(at(&parts, "outflow-valve/aft-lid"));
+        } else if matches!(panel.id, "conditioned-air" | "112A" | "117A" | "315A") {
+            leaves.push(at(&parts, &format!("{}/port-lid", panel.id)));
+        } else if panel.tank() {
+            leaves.push(at(&parts, &format!("{}/etch", panel.id)));
         }
         if !leaves
             .iter()
@@ -315,6 +357,11 @@ fn panel_portals_and_material() {
             .flat_map(|h| tris(h, IDENTITY))
             .any(|t| hit(t, o, q).is_some())
         {
+            for a in parts.iter().filter(|h| h.id.starts_with(host)) {
+                for t in tris(a, IDENTITY).filter(|t| hit(*t, o, q).is_some()) {
+                    eprintln!("{} {} {:?}", panel.id, a.id, t.map(station));
+                }
+            }
             issues.push((panel.id, "blocked host"));
         }
         for k in 0..=8 {
@@ -561,5 +608,200 @@ fn materials_and_stages() {
             at(&parts, "casing/combustor-liners").rgb,
             at(&parts, "rotor/fan").rgb
         );
+    }
+}
+
+#[test]
+fn links_clear_wheels_and_actuator() {
+    let parts = flight();
+    for (suffix, check) in [
+        ("main-l", &["tire", "actuator", "rod"][..]),
+        ("main-r", &["tire", "actuator", "rod"][..]),
+        ("nose", &["tire"][..]),
+    ] {
+        let prefix = format!("gear/{suffix}");
+        for step in 0..=100 {
+            let t = step as f64 / 100.;
+            for a in parts.iter().filter(|p| {
+                p.id.starts_with(&prefix)
+                    && (p.id.contains("/brace-")
+                        || p.id.contains("/drag-")
+                        || p.id.contains("nose-drive/"))
+            }) {
+                let am = gear::pose(&a.id, t);
+                assert!(rigid(am));
+                let mut lo = [f64::MAX; 3];
+                let mut hi = [f64::MIN; 3];
+                for p in &a.mesh.positions {
+                    let v = project(am, p.map(f64::from));
+                    for i in 0..3 {
+                        lo[i] = lo[i].min(v[i]);
+                        hi[i] = hi[i].max(v[i]);
+                    }
+                }
+                for other in check {
+                    let b = at(&parts, &format!("{prefix}/{other}"));
+                    let bm = gear::pose(&b.id, t);
+                    let overlap = tris(b, bm)
+                        .filter(|tri| {
+                            (0..3).all(|i| {
+                                tri.iter().any(|v| v[i] >= lo[i])
+                                    && tri.iter().any(|v| v[i] <= hi[i])
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    if !overlap.is_empty() {
+                        assert_eq!(
+                            interference(tris(a, am), &overlap),
+                            0,
+                            "{} vs {} {step}%",
+                            a.id,
+                            b.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn main_tyre_sweep() {
+    let parts = flight();
+    let walls = [
+        "wheel-well-liner",
+        "wheel-well-ribs",
+        "hydraulic-lines",
+        "wheel-well-hoses",
+        "gear-control",
+        "hydraulic-reservoir",
+        "fire-bottle",
+        "brake-accumulator",
+    ];
+    for id in walls {
+        at(&parts, id);
+    }
+    let bins = |tri: Triangle| {
+        let q = tri.map(station);
+        let [x, y, z] = [0, 1, 2].map(|i| {
+            let c = q.map(|p| ((p[i] - [672., 688., -144.][i]) / 8.).floor() as i32);
+            (*c.iter().min().unwrap()).max(0)..=(*c.iter().max().unwrap()).min([7, 15, 35][i])
+        });
+        x.flat_map(move |a| {
+            let z = z.clone();
+            y.clone()
+                .flat_map(move |b| z.clone().map(move |c| ((a * 16 + b) * 36 + c) as usize))
+        })
+    };
+    let mut grid = vec![vec![]; 8 * 16 * 36];
+    for p in parts.iter().filter(|p| {
+        walls.contains(&p.id.as_str())
+            || p.id.starts_with("gear/wells/")
+            || p.id.starts_with("body/")
+            || p.id.starts_with("wing/")
+    }) {
+        for t in tris(p, IDENTITY) {
+            for key in bins(t) {
+                grid[key].push((&p.id, t));
+            }
+        }
+    }
+    for side in ["gear/main-l", "gear/main-r"] {
+        let covers = [
+            "shield",
+            "shield-centre",
+            "shield-inboard",
+            "shield/frame",
+            "shield-centre/frame",
+            "shield-inboard/frame",
+        ]
+        .map(|name| at(&parts, &format!("{side}/{name}")));
+        let moving = [
+            "tire",
+            "barrel",
+            "actuator",
+            "rod",
+            "brace-upper",
+            "brace-lower",
+            "strut",
+            "piston",
+            "alloy",
+            "carbon",
+            "brake-hose",
+            "shield",
+            "shield-centre",
+            "shield-inboard",
+        ]
+        .map(|name| at(&parts, &format!("{side}/{name}")));
+        let mut added = vec![];
+        for i in 0..=100 {
+            let t = i as f64 / 100.;
+            for cover in covers {
+                for tri in tris(cover, gear::pose(&cover.id, t)) {
+                    for bin in bins(tri) {
+                        grid[bin].push((&cover.id, tri));
+                        added.push(bin);
+                    }
+                }
+            }
+            for member in moving {
+                let pose = gear::pose(&member.id, t);
+                assert!(rigid(pose));
+                for tri in tris(member, pose) {
+                    for bin in bins(tri) {
+                        for (name, wall) in &grid[bin] {
+                            assert!(
+                                *name == &member.id
+                                    || name.strip_suffix("/frame") == Some(member.id.as_str())
+                                    || !cuts(tri, *wall),
+                                "{} at {i}% vs {name}: {:?} {:?}",
+                                member.id,
+                                tri.map(station),
+                                wall.map(station)
+                            );
+                        }
+                    }
+                }
+            }
+            for bin in added.drain(..) {
+                grid[bin].pop();
+            }
+        }
+    }
+}
+
+// The gear bay is cut after the fuselage is lofted. Compare the outer
+// tyre sidewall to that uncut fairing, so a wheel hanging below its
+// aperture cannot pass merely by avoiding intersections with the jamb.
+#[test]
+fn main_wheel_sidewalls_follow_the_uncut_fairing() {
+    let body = airframe::build(&[]);
+    let gear = gear::build();
+    for (side, s) in [("l", 1.), ("r", -1.)] {
+        let rim = at(&gear, &format!("gear/main-{side}/tire"));
+        let pose = gear::pose(&rim.id, 1.);
+        let hull = at(&body, &format!("body/{side}"));
+        let mut count = 0;
+        let mut worst = 0f64;
+        for &pt in &rim.mesh.positions {
+            let pt = pt.map(f64::from);
+            if (station(pt)[2] * s - (112.5 + 17. + 8.25)).abs() > 0.001 {
+                continue;
+            }
+            let [x, y, z] = station(project(pose, pt));
+            let a = m([x, 720., z]);
+            let b = m([x, 805., z]);
+            let h = tris(hull, IDENTITY)
+                .filter_map(|t| hit(t, a, b))
+                .min_by(f64::total_cmp)
+                .unwrap();
+            let offset = y - (720. + 85. * h);
+            worst = worst.max(offset.abs());
+            count += 1;
+        }
+        eprintln!(
+            "main-{side}: {count} sidewall vertices, worst offset from fairing {worst:.3} in"
+        );
+        assert!(count >= 48 && worst < 1.0);
     }
 }

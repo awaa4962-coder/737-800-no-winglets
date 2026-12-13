@@ -8,7 +8,7 @@ const VIEWS: &str = include_str!("../../../assets/terms/views.tsv");
 const STOPS: &str = include_str!("../../../assets/terms/stations.tsv");
 const FAULTS: &str = include_str!("../../../assets/terms/faults.tsv");
 type Row = Vec<&'static str>;
-type View = ([f32; 3], f32, f32, f32);
+type View = ([f32; 3], f32, f32, f32, f32, [f32; 3]);
 fn row(table: &'static str, index: usize) -> Row {
     table.lines().nth(index).unwrap_or("").split('\t').collect()
 }
@@ -60,7 +60,7 @@ fn action(id: &str) -> Option<u32> {
             .or_else(|| panels.iter().position(|&k| k == id).map(|i| 70 + i as u32)),
     }
 }
-fn view(v: &[&str]) -> View {
+fn view(v: &[&str], aspect: f32) -> View {
     let at = [
         (number(v[1]) - 708.5) * 0.0254,
         (number(v[2]) - 694.75) * 0.0254,
@@ -72,7 +72,20 @@ fn view(v: &[&str]) -> View {
     if angle < 0. {
         r = r.min((at[1] - 0.28).max(0.13) / (-angle.sin()));
     }
-    (at, r, x.atan2(z), angle)
+    // Ground clearance shortens the boom on belly views. Preserve the
+    // original framing instead of pushing the lens into a blank panel.
+    let span = number(v[8]) * 0.0254;
+    let reference = number(v[12]);
+    let framed = span * (reference / aspect.max(0.1)).max(1.);
+    let fov = (2. * (framed * 0.5 / r).atan().to_degrees()).clamp(3., 112.);
+    // Normalised-device offset and optical roll. Keep the original camera
+    // position so close-up parallax and occlusion agree with the reference.
+    let lens = [
+        (2. * number(v[13]) - 1.) * reference * span / (framed * aspect),
+        (1. - 2. * number(v[14])) * span / framed,
+        number(v[15]).to_radians(),
+    ];
+    (at, r, x.atan2(z), angle, fov, lens)
 }
 #[derive(Default)]
 pub struct Lesson {
@@ -82,13 +95,13 @@ pub struct Lesson {
     found: u8,
     hint: usize,
     lang: usize,
-    view: Option<View>,
+    view: Option<Row>,
     inspect: Option<usize>,
     map: layers::Map,
 }
 impl Lesson {
-    pub fn take_view(&mut self) -> Option<View> {
-        self.view.take()
+    pub fn take_view(&mut self, aspect: f32) -> Option<View> {
+        self.view.take().map(|v| view(&v, aspect))
     }
     pub fn quiz(&self) -> bool {
         self.assigned != 0
@@ -264,7 +277,7 @@ impl Lesson {
             self.view = VIEWS
                 .lines()
                 .find(|l| l.split('\t').next() == Some(r[4]))
-                .map(|s| view(&s.split('\t').collect::<Row>()));
+                .map(|s| s.split('\t').collect::<Row>());
         }
         visible("#ata-inspect-card", true);
         dom(
@@ -375,10 +388,10 @@ impl Lesson {
             }
             210 => {
                 let r = row(VIEWS, v);
-                if r.len() >= 9 {
+                if r.len() >= 16 {
                     self.reset();
                     w.leave();
-                    self.view = Some(view(&r));
+                    self.view = Some(r);
                 }
             }
             211 => {
@@ -386,7 +399,9 @@ impl Lesson {
                 visible("#ata-inspect-card", false)
             }
             213 => self.filter(),
-            1..=7 | 10 | 11 | 20..=30 | 45 | 46 | 70..=81 | 90 | 91 if self.active() => {
+            1..=7 | 10 | 11 | 20..=30 | 45 | 46 | 70..=81 | 401..=459 | 90 | 91
+                if self.active() =>
+            {
                 self.reset();
                 w.leave();
                 return false;
@@ -461,6 +476,24 @@ mod tests {
             20,
             "all six choose three combinations must be reachable"
         );
+    }
+    #[test]
+    fn reference_framing_is_respected_on_mobile_and_desktop() {
+        for line in VIEWS.lines() {
+            let row: Vec<_> = line.split('\t').collect();
+            assert_eq!(row.len(), 16);
+            for aspect in [0.48, 1.31, 1.85] {
+                let (at, r, _, pitch, fov, lens) = view(&row, aspect);
+                assert!(fov.is_finite() && fov > 0. && lens.iter().all(|v| v.abs() <= 1.5));
+                if at[1] > 0.28 {
+                    assert!(at[1] + r * pitch.sin() >= 0.279);
+                }
+                if row[0] == "inlet" && aspect > 1.5 {
+                    let height = 2. * r * (fov.to_radians() * 0.5).tan();
+                    assert!((height - 95. * 0.0254).abs() < 0.001);
+                }
+            }
+        }
     }
     #[test]
     fn all_stops() {

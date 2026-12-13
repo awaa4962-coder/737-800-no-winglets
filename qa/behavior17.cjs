@@ -167,7 +167,7 @@ async function inspect({call,evaluate,shot,stat,index}){
   };
   const choose=async a=>{
     await click(a);
-    for(const b of (index?[10,13,14]:[10,11,13,14,43]))await pressed(b,a===b);
+    for(const b of (index?[10,13,14,43]:[10,11,13,14,43]))await pressed(b,a===b);
     if(await attr(selector(12))==='true')await click(12);
     await settle('interlock '+a);
     stat.interlocks.push(a);
@@ -189,13 +189,18 @@ async function inspect({call,evaluate,shot,stat,index}){
       assert.notEqual(await text('#status'),original);
       await click('#flow-label');await pressed(63,false);
       await click('#flow-label');await pressed(63);
-      for(const action of [13,14,10])await choose(action);
+      for(const action of [13,43,13,14,10]){
+        await choose(action);
+        if(action===43)await shot('core-after-fan');
+        if(action===14)assert.match(await text('#condition'),/反推/);
+      }
       await shot('engine-section');
       await click(65);
       await restore();
       await quiet();return;
     }
     await wait('observed.uploads.some(u=>u[1]===4096)&&observed.uploads.some(u=>u[1]===1024&&u[2]===1024)','default full-res livery');
+    await wait('observed.uploads.some(u=>u[1]===1536&&u[2]===512)&&observed.uploads.some(u=>u[1]===384&&u[2]===192)&&observed.uploads.filter(u=>u[1]===1024&&u[2]===256).length>=2','wing inscriptions, nose registration and both tire sizes');
     await settle('initial');
     stat.liveries=[];
     await click('[data-bench=model]');
@@ -203,9 +208,10 @@ async function inspect({call,evaluate,shot,stat,index}){
       const prefix='[data-livery='+name+']';
       const cursor=await evaluate('observed.uploads.length');
       await click(prefix);await pressed(prefix);
+      const uploads='observed.uploads.slice('+cursor+')';
+      await wait(uploads+'.some(u=>u[1]===4096&&u[2]===1024)','airframe skin and stencils '+name);
       if(name!=='plain'){
-        const uploads='observed.uploads.slice('+cursor+')';
-        await wait(uploads+'.some(u=>u[1]===4096&&u[2]===1024)&&'+uploads+'.some(u=>u[1]===1024&&u[2]===1024)','livery blobs '+name);
+        await wait(uploads+'.some(u=>u[1]===1024&&u[2]===1024)&&'+uploads+'.some(u=>u[1]===384&&u[2]===192)','fin and gear door registration '+name);
       }
       await settle(name);
       stat.liveries.push([name,await text('#configuration')]);
@@ -214,7 +220,9 @@ async function inspect({call,evaluate,shot,stat,index}){
     assert.equal(new Set(stat.liveries.map(x=>x[1])).size,3);
     await click('[data-bench=training]');
     await click('#panel-workshop>summary');
-    const panels=await evaluate('[...document.querySelectorAll("[data-panel-toggle]")].map(b=>[b.dataset.panelToggle,+b.dataset.action])');
+    const panelList=await evaluate('[...document.querySelectorAll("[data-panel-toggle]")].map(b=>[b.dataset.panelToggle,+b.dataset.action])');
+    const panels=panelList.slice(0,23); // Original combined-open stress test.
+    assert.deepEqual(panelList.slice(23).map(p=>p[1]),Array.from({length:59},(_,i)=>401+i));
     assert.deepEqual(panels.map(a=>a[1]),[20,21,22,23,24,25,26,27,28,29,30,70,71,72,73,74,75,76,77,78,79,80,81]);
     stat.open=[];
     for(const [id,a] of panels){
@@ -296,8 +304,9 @@ async function inspect({call,evaluate,shot,stat,index}){
     await click('#training-reset');
     assert.equal(await evaluate('document.querySelector("#lesson-card").hidden&&document.querySelector("#walk-panel").hidden'),true);
     await click('#desktop-mode [data-mode=whole]');
+    const beforeHangar = await evaluate('observed.uploads.length');
     await click('[data-environment=hangar]');
-    await wait('observed.uploads.some(u=>u[1]===512||u[1]===256||u[1]===128)','hangar texture upload');
+    await wait(`observed.uploads.slice(${beforeHangar}).some(u=>[512,256,128].includes(u[1])&&u[2]!==144)`,'hangar texture upload');
     await restore();
     await quiet();
   }finally{

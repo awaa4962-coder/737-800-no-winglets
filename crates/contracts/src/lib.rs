@@ -8,6 +8,10 @@ pub const INCH: f64 = 0.0254;
 pub const DATUM: Point = [708.5, 694.75, 0.0];
 pub const ENGINE_STATION: Point = [496.4, 758.5, 191.5];
 
+/// Wheel-well fairing waterline in inches at the main wheel centre section.
+pub fn main_bay_skin(z: f64) -> f64 {
+    732.8 + 0.379 * (z * z + 144.).sqrt()
+}
 pub fn world(p: Point) -> Point {
     std::array::from_fn(|i| (p[i] - DATUM[i]) * INCH)
 }
@@ -160,6 +164,21 @@ pub fn rotate_x(angle: f64) -> Mat4 {
     let (s, c) = (s as f32, c as f32);
     [1., 0., 0., 0., 0., c, s, 0., 0., -s, c, 0., 0., 0., 0., 1.]
 }
+
+pub type Opening = (&'static str, f64, f64, f64, f64, f64);
+/// id, handedness, centre station, sill, width, height
+pub const DOORS: [Opening; 10] = [
+    ("door-l1", 1., 130., 808.63, 34., 69.5),
+    ("door-r1", -1., 116., 808.63, 30., 63.5),
+    ("door-l2", 1., 1187., 808.63, 30., 69.5),
+    ("door-r2", -1., 1187., 808.63, 30., 62.5),
+    ("exit-lf", 1., 589.5, 821.165, 20., 38.),
+    ("exit-la", 1., 627.5, 821.165, 20., 38.),
+    ("exit-rf", -1., 589.5, 821.165, 20., 38.),
+    ("exit-ra", -1., 627.5, 821.165, 20., 38.),
+    ("cargo-forward", -1., 268.25, 757.6, 48., 36.7),
+    ("cargo-aft", -1., 1032.5, 759.6, 48., 34.4),
+];
 
 #[cfg(test)]
 mod tests {

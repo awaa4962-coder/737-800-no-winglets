@@ -8,6 +8,8 @@ use std::fmt::Write;
 const STEPS: [f32; 8] = [36., 54., 81., 120., 180., 240., 320., 420.];
 const PIXELS_PER_IN: f32 = 4096. / 1552.;
 const GUARD_MS: f64 = 140.;
+const STANDARD: (u32, u32) = (1536, 2048);
+const EXTREME: (u32, u32) = (2048, 4096);
 pub(super) const DETAIL: u32 = 1 << 31;
 type Probe = Option<[f32; 3]>;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,9 +23,9 @@ struct Crop {
 impl Crop {
     // Matching a low-res tile inside the motion guard does not mean the
     // camera is settled. Keep rAF alive until the quality upgrade is queued.
-    fn reuse(self, next: Self) -> Option<bool> {
+    fn reuse(self, next: Self, settled: u32) -> Option<bool> {
         (self.width == next.width && self.contains(next) && self.pixels >= next.pixels)
-            .then_some(self.pixels < 2048)
+            .then_some(self.pixels < settled)
     }
     fn w(self) -> f32 {
         self.width * PIXELS_PER_IN
@@ -108,7 +110,7 @@ fn sample(
         side,
         left: 0.,
         top: 0.,
-        pixels: 1536,
+        pixels: STANDARD.0,
     };
     let grid = c.w() / 32.;
     let snap = |v: f32| (v / grid).round() * grid;
@@ -122,6 +124,8 @@ fn sample(
 pub(super) struct Adaptive {
     previous: Option<[f32; 16]>,
     moved: f64,
+    extreme: bool,
+    limited: bool,
     sequence: u32,
     desired: Option<Crop>,
     pending: Option<(u32, Crop)>,
@@ -129,13 +133,26 @@ pub(super) struct Adaptive {
     commands: String,
 }
 impl Adaptive {
-    pub fn reset(&mut self, renderer: &mut Renderer) {
-        if let Some((id, _)) = self.committed.take() {
-            renderer.remove_texture(id);
+    fn sizes(&self) -> (u32, u32) {
+        if self.extreme && !self.limited {
+            EXTREME
+        } else {
+            STANDARD
         }
+    }
+    // Do not rewind sequence or change the user's setting when replacing a
+    // livery or rebuilding the WebGL context. Old replies can arrive late.
+    fn invalidate(&mut self) -> Option<TextureId> {
         self.desired = None;
         self.pending = None;
         self.previous = None;
+        self.limited = false;
+        self.committed.take().map(|(id, _)| id)
+    }
+    pub fn reset(&mut self, renderer: &mut Renderer) {
+        if let Some(id) = self.invalidate() {
+            renderer.remove_texture(id);
+        }
         self.commands.clear();
     }
     pub fn apply(&self, material: &mut Material, side: bool) {
@@ -163,6 +180,12 @@ impl Adaptive {
         if Some(crop) != self.desired {
             return Ok(());
         }
+        if handle == 0 && crop.pixels == EXTREME.1 {
+            // Some mobile canvas backends reject the 11 MP raster. Keep the
+            // existing preview and request standard detail on the host wake.
+            self.limited = true;
+            return Ok(());
+        }
         if handle == 0 || crop.dimensions() != size {
             self.desired = None;
             return Err("近景涂装图层生成失败".into());
@@ -183,6 +206,17 @@ impl Adaptive {
     }
 }
 impl Atlas {
+    /// Change only the local inspection raster. Keep the base livery and
+    /// cached vector commands, and drop the obsolete tile before any upload.
+    pub fn set_extreme(&mut self, enabled: bool, renderer: &mut Renderer) {
+        let d = &mut self.detail;
+        if d.extreme != enabled {
+            d.extreme = enabled;
+            if let Some(id) = d.invalidate() {
+                renderer.remove_texture(id);
+            }
+        }
+    }
     /// Return true only while coalescing camera motion or delaying disposal.
     /// The host wakes us separately on worker completion. Rays are fractions
     /// of the canvas width / height. The callback returns world metres.
@@ -221,10 +255,11 @@ impl Atlas {
             return false;
         };
         let moving = age < GUARD_MS;
-        crop.pixels = if moving { 1536 } else { 2048 };
+        let (preview, settled) = d.sizes();
+        crop.pixels = if moving { preview } else { settled };
         // Never replace a matching full-size tile just because the camera moved.
         if let Some((_, old)) = d.committed {
-            if let Some(wake) = old.reuse(crop) {
+            if let Some(wake) = old.reuse(crop, settled) {
                 d.desired = Some(old);
                 return wake;
             }
@@ -234,11 +269,7 @@ impl Atlas {
             return moving;
         }
         let (w, h) = crop.dimensions();
-        let source = if livery == Livery::Peacock {
-            "liveries/peacock-body"
-        } else {
-            "liveries/jinbei-body"
-        };
+        let source = super::source(livery);
         if d.commands.is_empty() {
             d.commands = artwork::body(livery, bounds);
         }
@@ -294,17 +325,50 @@ mod tests {
             assert!(((u / 4096. - x) * sx - 0.5).abs() < 0.06);
             assert!(((1. - v / 1024. - y) * sy - 0.5).abs() < 0.06);
             let preview = crop;
-            assert_eq!(preview.reuse(preview), Some(true));
+            assert_eq!(preview.reuse(preview, STANDARD.1), Some(true));
             crop.pixels = 2048;
-            assert_eq!(preview.reuse(crop), None);
-            assert_eq!(crop.reuse(preview), Some(false));
-            assert_eq!(crop.reuse(crop), Some(false));
+            assert_eq!(preview.reuse(crop, STANDARD.1), None);
+            assert_eq!(crop.reuse(preview, STANDARD.1), Some(false));
+            assert_eq!(crop.reuse(crop, STANDARD.1), Some(false));
             assert_eq!(crop.dimensions(), (2048, 1365));
             let bytes =
                 4 * (4096 * 1024 + 1024 * 1024 + 1024 * 128 + 2048 * 1365 + 1024 * 480 + 1024);
             assert!(std::hint::black_box(bytes) < 52 * 1024 * 1024);
         }
     }
+    #[test]
+    fn extreme_preview_must_still_schedule_the_full_vector_raster() {
+        let mut d = Adaptive {
+            extreme: true,
+            sequence: 23,
+            ..Default::default()
+        };
+        let (preview, full) = d.sizes();
+        let mut crop = sample(bounds, |u, v| point(u, v, 1.), None).unwrap();
+        crop.pixels = preview;
+        let settled = Crop {
+            pixels: full,
+            ..crop
+        };
+        assert_eq!(crop.dimensions(), (2048, 1365));
+        assert_eq!(settled.dimensions(), (4096, 2731));
+        assert_eq!(crop.region(), settled.region());
+        assert_eq!(crop.reuse(crop, full), Some(true));
+        assert_eq!(crop.reuse(settled, full), None);
+        assert_eq!(settled.reuse(crop, full), Some(false));
+        d.previous = Some([0.; 16]);
+        d.pending = Some((DETAIL | d.sequence, settled));
+        d.desired = Some(settled);
+        d.limited = true;
+        assert_eq!(d.sizes(), STANDARD);
+        assert!(d.invalidate().is_none());
+        assert!(d.pending.is_none() && d.previous.is_none() && d.desired.is_none());
+        assert_eq!(d.sequence, 23);
+        assert_eq!(d.sizes(), EXTREME);
+        d.extreme = false;
+        assert_eq!(d.sizes(), STANDARD);
+    }
+
     #[test]
     fn no_wide_or_mixed_crops() {
         assert!(sample(

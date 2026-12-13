@@ -15,6 +15,7 @@ out vec2 uv;
 out vec4 tint;
 out vec3 n;
 out vec2 inkUv;
+out vec3 shopSpace;
 uniform sampler2D profile;
 uniform vec2 sheet;
 #endif
@@ -27,6 +28,14 @@ void main(){
     uv = texcoord;
 #ifndef DEPTH
     tint = color;
+    shopSpace = position;
+    // Per-face finish tags on untextured fairing, flap and drain meshes.
+    // Resolve on the vertex path, before interpolation or any texture sampling.
+    if (texcoord.y == 0.) {
+        if (texcoord.x == -3.) tint.rgb *= .6;
+        if (texcoord.x == -4.) tint.rgb *= vec3(.18,.22,.25);
+        if (texcoord.x == -5.) tint.rgb *= vec3(.78,.034,.055);
+    }
     // Exact for orthogonal columns with independent scales. Normals use the
     // reciprocal scale even for tiny fasteners attached to an inch-space root.
     mat3 m = mat3(transform);

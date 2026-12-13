@@ -127,13 +127,16 @@ pub enum Shadow {
     Off,
     Preview,
     Full,
+    ExtremePreview,
+    Extreme,
 }
 impl Shadow {
     pub(crate) fn size(self) -> u32 {
         match self {
             Self::Off => 1,
             Self::Preview => 768,
-            Self::Full => 2048,
+            Self::Full | Self::ExtremePreview => 2048,
+            Self::Extreme => 4096,
         }
     }
 }

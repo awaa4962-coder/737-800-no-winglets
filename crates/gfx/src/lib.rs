@@ -35,6 +35,11 @@ pub enum Shading {
     ShadowOnly,
     Wing,
     Placard,
+    Moulded,
+    Brushed,
+    Woven,
+    Insulated,
+    WellPrimer,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ink {
@@ -111,7 +116,6 @@ impl Material {
     pub fn shadow_ground() -> Self {
         let mut m = Self::paint(0x516b66, 1., 0.).transparent(0.19);
         m.shading = Shading::ShadowOnly;
-        m.face = Face::Both;
         m
     }
 }

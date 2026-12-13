@@ -17,6 +17,20 @@ fn panel_back_rays_and_shutter_clearance() {
     let all = flight();
     let mut paired = 0;
     for panel in service::PANELS {
+        let mut local = vec![];
+        if panel.engine() {
+            let side = if panel.id.starts_with("41") {
+                contracts::Side::Left
+            } else {
+                contracts::Side::Right
+            };
+            local = service::engine_hatches(powerplant::build(side, false), side);
+            for a in &mut local {
+                for v in &mut a.mesh.positions {
+                    *v = side.install(v.map(f64::from)).map(|x| x as f32);
+                }
+            }
+        }
         let inners = panel.interior();
         for part in &inners {
             part.mesh.validate().unwrap();
@@ -34,7 +48,16 @@ fn panel_back_rays_and_shutter_clearance() {
             check.push(("outflow-valve/aft-lid", "aft-back", 2.8));
         }
         for (front, liner, offset) in check {
-            let skin = at(&all, front);
+            let skin = if panel.engine() {
+                local
+                    .iter()
+                    .find(|a| a.id.contains(panel.id) && !a.id.contains("trim"))
+                    .unwrap()
+            } else if panel.id.ends_with("33BB") {
+                at(&all, &format!("{front}/etch"))
+            } else {
+                at(&all, front)
+            };
             let support = at(&inners, &format!("{}/{liner}", panel.id));
             let n = cross(
                 sub(panel.point(0.2, 0.), panel.point(0., 0.)),
@@ -74,7 +97,7 @@ fn panel_back_rays_and_shutter_clearance() {
             }
         }
     }
-    assert_eq!(paired, 52);
+    assert_eq!(paired, 72 * 4);
 }
 #[test]
 fn door_leaf_windows_and_shared_cabins() {
@@ -106,7 +129,15 @@ fn door_leaf_windows_and_shared_cabins() {
             let top = project(q, end);
             let lower = project(q, start);
             assert!((top[1] - lower[1]).abs() < 1e-5);
-            assert!(top[2].abs() < end[2].abs() - 0.5);
+            // The pivot lives above the aperture. A half-metre translation
+            // of the upper edge would model a ceiling slider, not the NG plug.
+            let inboard = end[2].abs() - top[2].abs();
+            assert!((0.10..0.26).contains(&inboard));
+            assert!(
+                lower[2].abs() < start[2].abs() - 0.5,
+                "{id} {lower:?} {start:?} {end:?} {top:?}"
+            );
+            assert!(top[1] > end[1]);
             continue;
         }
         let panes = at(&parts, &glass);
@@ -176,5 +207,86 @@ fn refuel_displays_and_power_contacts() {
             .iter()
             .flatten()
             .all(|u| (0.0..=1.0).contains(u)));
+    }
+}
+
+#[test]
+fn equipment_leaf_stays_inboard_on_both_rails() {
+    let parts = flight();
+    let p = service::PANELS.iter().find(|p| p.id == "117A").unwrap();
+    let lid = at(&parts, p.id);
+    let hardware = p.interior();
+    for j in 0..=100 {
+        let u = j as f64 / 100.;
+        for v in std::iter::once(lid).chain(
+            hardware
+                .iter()
+                .filter(|part| part.id.starts_with("117A/back")),
+        ) {
+            let t = p.pose_for(&v.id, u);
+            assert!(rigid(t));
+            for pt in &v.mesh.positions {
+                let [x, y, z] = station(project(t, pt.map(f64::from)));
+                let boundary = station(airframe::belly(x, z))[1];
+                if j >= 26 {
+                    assert!(
+                        y > boundary + 1.,
+                        "{} {j} {x} {y} {z} floor {boundary}",
+                        v.id
+                    );
+                }
+                if j == 100 {
+                    assert!(z < -14., "open E/E leaf still obscures hatch at {z}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn main_panel_gap() {
+    let parts = flight();
+    for side in ["gear/main-l", "gear/main-r"] {
+        let covers = ["shield", "shield-centre", "shield-inboard"]
+            .map(|name| at(&parts, &format!("{side}/{name}")));
+        let bounds = covers.map(|v| {
+            let pts = v
+                .mesh
+                .positions
+                .iter()
+                .map(|p| station(project(gear::pose(&v.id, 1.), p.map(f64::from)))[2].abs());
+            [
+                pts.clone().fold(f64::INFINITY, f64::min),
+                pts.fold(0., f64::max),
+            ]
+        });
+        for pair in bounds.windows(2) {
+            let gap = pair[0][0] - pair[1][1];
+            assert!((0.26..0.34).contains(&gap), "stowed {side} gap {gap} in");
+        }
+        let corner = |v: &Part, end: f64| {
+            let t = gear::pose(&v.id, 1.);
+            v.mesh
+                .positions
+                .iter()
+                .map(|p| p.map(f64::from))
+                .filter(|p| (station(project(t, *p))[2].abs() - end).abs() < 0.02)
+                .min_by(|p, q| {
+                    (station(*p)[0] - 698.)
+                        .abs()
+                        .total_cmp(&(station(*q)[0] - 698.).abs())
+                })
+                .unwrap()
+        };
+        let a = corner(covers[1], bounds[1][0]);
+        let b = corner(covers[2], bounds[2][1]);
+        for i in 0..=100 {
+            let t = i as f64 / 100.;
+            let sep = len(sub(
+                project(gear::pose(&covers[1].id, t), a),
+                project(gear::pose(&covers[2].id, t), b),
+            ));
+            assert!(sep < 0.023, "{side} floating knee {i}% {sep}");
+        }
     }
 }

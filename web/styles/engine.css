@@ -80,7 +80,10 @@ button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible 
 .visual,aside,.reading,details {background:var(--panel);border-radius:var(--card);overflow:hidden}
 .visual {position:relative;isolation:isolate;display:flex;flex-direction:column;min-height:425px}
 .scene-head,.scene-tools {display:flex;align-items:center;gap:8px;padding:10px 14px;z-index:2}
-.scene-head {justify-content:space-between}.scene-tools {flex-wrap:wrap}
+.scene-head,.scene-tools {flex-wrap:wrap}
+.quality-control {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:13px;color:var(--secondary)}
+.quality-control select {padding:4px 7px;min-height:32px}
+@media(max-width:390px) {.scene-head .legend{gap:4px;font-size:12px}.scene-head .legend span{width:10px}.scene-head .legend .core{margin-left:3px}.scene-head #reset{padding:6px}.quality-control{gap:4px}.quality-control select{padding-inline:4px}}
 .legend {font-size:13px;display:flex;align-items:center;gap:7px}
 .legend span {height:3px;width:16px;border-radius:2px}
 .legend .bypass {background:#14849d}.legend .core {margin-left:10px;background:#ba661e}
@@ -113,6 +116,9 @@ aside {padding:16px 14px 9px}
 details {padding:12px 18px;margin-top:14px;font-size:14px;color:var(--secondary)}
 summary {cursor:pointer;font-weight:650;color:var(--ink)}
 details p {margin-top:9px}#station-input {color:var(--on-active)}
+#travel-inspector:not([hidden]){display:grid;grid-template-columns:auto minmax(0,1fr) 3.6ch;align-items:center;gap:10px;padding:4px 12px;margin:3px 0 7px;background:var(--active);color:var(--on-active);border-radius:8px;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+#travel-input{width:100%;min-width:0;height:32px;margin:0;accent-color:var(--accent);touch-action:pan-y;cursor:ew-resize}
+#travel-percent{text-align:right}
 .lesson-reverse {padding:8px 14px;border-top:1px solid var(--line)}
 .lesson-reverse h3 {font-size:14px;margin:0 0 5px}.lesson-reverse small {display:inline-block;margin-left:6px;color:var(--muted)}
 body.reversing :is(.reading,.table-head,#rows,#labels,.read-head,#basis){display:none}

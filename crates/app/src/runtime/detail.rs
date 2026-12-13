@@ -2,7 +2,7 @@
 //! buffer, BVH and shadow source always belong to the authoritative mesh.
 use super::{Assembly, Draw, Frame, Renderer, APP};
 use contracts::MeshData;
-use gfx::MeshId;
+use gfx::{MeshId, Shadow};
 use jobs::{Key, Packet, Priority, Queue, Ticket, BATCH_LOD, HEADER_LEN, LOD_TOLERANCE};
 use std::{cell::Cell, collections::BTreeMap};
 thread_local! {static GENERATION:Cell<u32>=const{Cell::new(0)};}
@@ -264,6 +264,11 @@ impl Detail {
                 self.pending = Some((job.ticket, job.input));
                 break;
             }
+        }
+        // Keep consuming the background queue so the standard preset can
+        // resume immediately. Never swap in a reduced mesh in extreme mode.
+        if matches!(frame.shadow, Shadow::Extreme | Shadow::ExtremePreview) {
+            return false;
         }
         for draw in draws.iter_mut() {
             if draw.range.is_some() {

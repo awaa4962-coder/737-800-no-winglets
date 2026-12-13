@@ -23,7 +23,9 @@ impl Variant {
                 1,
             )
         };
-        match self {
+        // GLSL directives are identical across LF and Windows CRLF checkouts.
+        let normalize = |s: &str| s.replace("\r\n", "\n");
+        let (v, f) = match self {
             Self::Depth => (define(VERT, "DEPTH"), define(FRAG, "DEPTH")),
             Self::Bare => (
                 VERT.to_owned(),
@@ -35,7 +37,8 @@ impl Variant {
                 VERT.to_owned(),
                 [&define(FRAG, "WING"), WING, PBR].join("\n"),
             ),
-        }
+        };
+        (normalize(&v), normalize(&f))
     }
 }
 
@@ -201,6 +204,11 @@ impl Program {
                 Shading::Unlit => 1,
                 Shading::ShadowOnly => 2,
                 Shading::Placard => 3,
+                Shading::Moulded => 4,
+                Shading::Brushed => 5,
+                Shading::Woven => 6,
+                Shading::Insulated => 7,
+                Shading::WellPrimer => 8,
                 _ => 0,
             },
         );

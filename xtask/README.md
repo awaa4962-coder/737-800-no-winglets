@@ -1,9 +1,10 @@
 # Rust 双入口构建与复验
 
-在仓库根运行命令。使用带 `wasm32-unknown-unknown` 标准库的稳定版 Rust、Cargo 和支持原生 WebSocket 的 Node.js 22 或更新版本。Windows 需配套的原生链接器。浏览器实测默认启动无头 Edge，可用环境变量 `NG_VERIFY_BROWSER` 指向本机的 Chromium 系浏览器。
+在仓库根运行命令。发布打包使用锁定的 esbuild 0.19.12 和 Binaryen 123。工具仅用于本地构建，浏览器运行时无需 npm。使用带 `wasm32-unknown-unknown` 标准库的稳定版 Rust、Cargo 和支持原生 WebSocket 的 Node.js 22 或更新版本。Windows 需配套的原生链接器。浏览器实测默认启动无头 Edge，可用环境变量 `NG_VERIFY_BROWSER` 指向本机的 Chromium 系浏览器。
 
 ```sh
 rustup target add wasm32-unknown-unknown
+npm ci --prefix xtask --ignore-scripts
 cargo test --workspace --locked
 cargo xtask check-wasm
 cargo xtask build --release --web --offline --source
@@ -25,7 +26,7 @@ cargo xtask evidence --verify-hashes
 
 ## 依赖与运行时
 
-生产模块采用原生 WebAssembly 数值 ABI。主程序分别来自 `airframe-app` 和 `engine-app`，另有独立的 `lod` Worker 模块。构建使用 Cargo.lock、release 配置、代码尺寸优化和 LTO。当前没有 wasm-bindgen 生成文件或 wasm-opt 后处理。主程序与 LOD 的优化级别在根 Cargo.toml 中确定。Node 内置 zlib 采用级别 9，打包时固定 gzip 的操作系统字段。进行可复现性比对时请固定 Rust、Node 和 zlib 版本。
+生产模块采用原生 WebAssembly 数值 ABI。主程序分别来自 `airframe-app` 和 `engine-app`，另有独立的 `lod` Worker 模块。构建使用 Cargo.lock、release 配置、代码尺寸优化和 LTO。整机经 wasm-opt -Oz 后处理，独立发动机和 LOD 保留编译器输出。主程序与 LOD 的优化级别在根 Cargo.toml 中确定。Node 内置 zlib 采用级别 9。安装 7-Zip 后，构建再对 Wasm 试压并保留较小的 gzip 流，输出前校验解压结果并固定头部的时间戳与操作系统字段。进行可复现性比对时请固定 Rust、Node 和 zlib 版本。
 
 浏览器脚本只保留启动、WebGL2、DOM、事件、绘图指令、位图解码与 Worker 通道。两条入口独立加载。网络版的 WebAssembly 和资源均以 gzip 原始字节存入 `packs/*.bin`。服务器应返回应用的 `_headers` 约定，禁止再设置 `Content-Encoding: gzip`。首屏按入口 HTML、清单和必需模块的真实传输字节计算，离线按最终 HTML 文件长度计算。
 

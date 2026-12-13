@@ -4,6 +4,13 @@ use super::*;
 use flow::{Branch, Tour, STATIONS};
 use std::cell::Cell;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Condition {
+    Cruise,
+    Ground,
+    Reverse,
+}
+
 #[derive(Default)]
 pub(super) struct FlowLesson {
     pub(super) branch: Branch,
@@ -11,7 +18,7 @@ pub(super) struct FlowLesson {
     dark: bool,
     tour: Tour,
     sample: Option<f64>,
-    table: Cell<Option<(bool, Branch, usize)>>,
+    table: Cell<Option<(Condition, Branch, usize)>>,
 }
 
 fn flag(v: bool) -> &'static str {
@@ -118,11 +125,22 @@ impl Runtime {
     pub(super) fn sync_flow(&self) {
         let l = &self.flow_lesson;
         let s = &STATIONS[self.station];
-        let v = s.reading(self.ground);
-        let mode = if self.ground {
-            "地面静止"
-        } else {
-            "高空巡航"
+        // Retain the user's flight condition while the reverser borrows
+        // the ground readings, including the interval spent retracting.
+        let condition =
+            if self.interlock.wanted == Mode::Reverse || self.interlock.active == Mode::Reverse {
+                Condition::Reverse
+            } else if self.ground {
+                Condition::Ground
+            } else {
+                Condition::Cruise
+            };
+        let ground = condition != Condition::Cruise;
+        let v = s.reading(ground);
+        let mode = match condition {
+            Condition::Reverse => "地面反推",
+            Condition::Ground => "地面静止",
+            Condition::Cruise => "高空巡航",
         };
         let selected = format!("{} · {}", s.name, v.label());
         if self.standalone {
@@ -142,30 +160,36 @@ impl Runtime {
             "aria-pressed",
             flag(self.show_flow && !l.hide_labels),
         );
-        let key = (self.ground, l.branch, self.station);
+        let key = (condition, l.branch, self.station);
         let prev = l.table.replace(Some(key));
         if prev == Some(key) {
             return;
         }
-        let changed = prev.is_none_or(|(g, b, _)| g != self.ground || b != l.branch);
+        let changed = prev.is_none_or(|(g, b, _)| g != condition || b != l.branch);
         if changed {
             host::dom("[data-action='62']", "text", mode);
+            host::dom("[data-action='62']", "aria-pressed", flag(ground));
+            host::dom(
+                "[data-action='62']",
+                "disabled",
+                flag(condition == Condition::Reverse),
+            );
             host::dom(
                 "[data-action='62']",
                 "title",
-                if self.ground {
-                    "切换至高空巡航"
-                } else {
-                    "切换至地面静止"
+                match condition {
+                    Condition::Reverse => "收起反推后可切换工况",
+                    Condition::Ground => "切换至高空巡航",
+                    Condition::Cruise => "切换至地面静止",
                 },
             );
             host::dom(
                 "#ambient",
                 "text",
-                if self.ground {
-                    "海平面 · 无风 · 发动机运转"
-                } else {
-                    "11 000 m · 来流 M 0.78"
+                match condition {
+                    Condition::Reverse => "地面估值 · 流线仅示意方向",
+                    Condition::Ground => "海平面 · 无风 · 发动机运转",
+                    Condition::Cruise => "11 000 m · 来流 M 0.78",
                 },
             );
             for (i, b) in [Branch::Common, Branch::Bypass, Branch::Core]
@@ -189,7 +213,7 @@ impl Runtime {
                 if !item.matches(l.branch) {
                     continue;
                 }
-                let r = item.reading(self.ground);
+                let r = item.reading(ground);
                 host::dom(&format!("{row} .label"), "text", item.name);
                 host::dom(
                     &format!("{row} .speed"),
@@ -224,7 +248,7 @@ impl Runtime {
                 &format!("{selected}　{}", s.note),
             );
         }
-        let [mach, total] = s.inputs(self.ground);
+        let [mach, total] = s.inputs(ground);
         host::dom(
             "#station-input",
             "text",

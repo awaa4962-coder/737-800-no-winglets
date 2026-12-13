@@ -32,6 +32,22 @@ pub fn wing_point(z: f64, u: f64, side: f64, upper: bool) -> Point {
         side * z,
     ])
 }
+
+// The spoiler break at station 86 passes through the landing light. Use
+// both span grids for the cut edge and its return, including the end points.
+pub(super) const LAMP: [(f64, f64, usize); 2] = [(81.8, 86., 5), (86., 99.4, 14)];
+pub(super) fn leading(z: f64, u: f64, s: f64, top: bool) -> Point {
+    let side = if top { 1. } else { -1. };
+    let start = if (81.8..=99.4).contains(&z) {
+        let q = ((z - 90.6) / 8.8).clamp(-1., 1.);
+        let half = 0.303 * (1. - q * q).sqrt() * (1. + 0.19 * q);
+        ((0.065 - 0.13 * q + side * half) * 0.5).sin()
+    } else {
+        0.
+    };
+    let t = mix(start, side * 0.13_f64.sqrt(), u);
+    wing_point(z, t * t, s, t >= 0.)
+}
 fn tail(z: f64, u: f64, s: f64, top: bool) -> Point {
     let [_, le, te, lo, hi] = sample(STABILIZER, z).unwrap();
     world([
@@ -40,7 +56,7 @@ fn tail(z: f64, u: f64, s: f64, top: bool) -> Point {
         z * s,
     ])
 }
-fn fin(h: f64, u: f64, s: f64) -> Point {
+pub(super) fn fin(h: f64, u: f64, s: f64) -> Point {
     let [_, le, te] = sample(FIN, h).unwrap();
     let x = mix(le, te, u);
     let t = sample(FINPLAN, x).unwrap()[1]
@@ -100,7 +116,7 @@ fn surface(
         }
     }
 }
-fn pylon(s: f64) -> Part {
+pub(super) fn pylon(s: f64, trim: &mut Builder) -> Part {
     let mut p = Builder::new();
     let sections = [
         [472., 790.5, 791.2, 1.1],
@@ -117,11 +133,15 @@ fn pylon(s: f64) -> Part {
         [703., 792., 803.8, 2.4],
         [709., 800., 803.5, 0.15],
     ];
-    surface(&mut p, 48, 24, s > 0., |t, u| {
+    let shell = |t: f64, u: f64| {
         let [x, lo, hi, w] = sample(&sections, 472. + 237. * t).unwrap();
         let (v, c) = (2. * PI * u).sin_cos();
         let z = 191.5 + w * c.signum() * c.abs().powf(0.72);
-        let [_, le, te, _, _] = sample(WING, z).unwrap();
+        let [_, le, te, bottom, crown] = sample(WING, z).unwrap();
+        // Ease the crown below the leading-edge centre *before* it meets the
+        // airfoil. At the nose both wing skins coincide, so the usual overlap
+        // allowance for the lower skin would otherwise break through the top.
+        let hi = mix(hi, mix(bottom, crown, 0.40), smooth(x, le - 19., le));
         let top = contracts::station(wing_point(
             z,
             ((x - le) / (te - le)).clamp(0., 1.),
@@ -131,10 +151,101 @@ fn pylon(s: f64) -> Part {
             + 2.5;
         world([
             x,
-            mix(lo, mix(hi, top, smooth(x, le, le + 19.)), (1. + v) / 2.),
+            mix(
+                lo,
+                mix(hi, top, smooth(x, le, le + 19.)),
+                (1. + v.signum() * v.abs().powf(0.74)) / 2.,
+            ),
             s * z,
         ])
-    });
+    };
+    // At theta=0 the two tangents point aft and up. Their cross product
+    // points outboard on the port side. Only the mirrored shell reverses.
+    surface(&mut p, 48, 24, s < 0., shell);
+    let shields = [29, 31, 34, 36, 38, 40, 43];
+    // Alternate the finish of the actual shield facets. Duplicate their
+    // shared vertices only at the finish change, with no coincident skin.
+    for pair in shields.windows(2).step_by(2) {
+        for row in pair[0]..pair[1] {
+            for col in [14, 15, 20, 21] {
+                let k = (row * 24 + col) * 6;
+                for i in k..k + 6 {
+                    let v = p.mesh.indices[i] as usize;
+                    p.mesh.indices[i] = p.vertex(
+                        p.mesh.positions[v].map(f64::from),
+                        p.mesh.normals[v].map(f64::from),
+                        [-3., 0.],
+                    );
+                }
+            }
+        }
+    }
+    for side in [1., -1.] {
+        // Interpolate on the rendered triangles. The analytic ellipse can
+        // stand off the 24-sided shell by more than the panel seam width.
+        let point = |x: f64, a: f64| {
+            let row = (x - 472.) * 48. / 237.;
+            let col = (if side > 0. { a } else { PI - a }).rem_euclid(2. * PI) * 12. / PI;
+            let k = row as usize * 25 + col as usize;
+            let (r, c) = (row.fract(), col.fract());
+            let v = |i: usize| contracts::station(p.mesh.positions[k + i].map(f64::from));
+            let (start, mid, end) = (v(0), v(if r > c { 25 } else { 1 }), v(26));
+            let mut q = std::array::from_fn(|i| {
+                start[i] * (1. - r.max(c)) + mid[i] * (r - c).abs() + end[i] * r.min(c)
+            });
+            q[2] += s * side * 0.075;
+            q
+        };
+        let mut patch = |x, a, w, h| {
+            let dx = s * side * w;
+            trim.quad(
+                point(x - dx, a - h),
+                point(x + dx, a - h),
+                point(x + dx, a + h),
+                point(x - dx, a + h),
+            );
+        };
+        for (x, w, a, h) in [
+            (505., 5.5, 0.1, 0.29),
+            (524., 7., 0.03, 0.38),
+            (545., 8., 0.01, 0.35),
+            (565., 7.6, 0.12, 0.37),
+            (588., 7., -0.12, 0.42),
+            (608., 5.8, -0.28, 0.24),
+            (628., 5.5, -0.25, 0.27),
+        ] {
+            for sign in [-1., 1.] {
+                for j in 0..8 {
+                    let t = (j as f64 + 0.5) * 0.25 - 1.;
+                    patch(x + w * t, a + sign * h, w * 0.125, 0.008);
+                    patch(x + sign * w, a + h * t, 0.074, h * 0.125);
+                }
+                for dx in [-0.86, 0., 0.86] {
+                    patch(x + w * dx, a + sign * h * 0.79, 0.14, 0.013);
+                }
+            }
+        }
+        for row in shields {
+            let x = 472. + 237. * row as f64 / 48.;
+            for i in 0..6 {
+                let a = -0.97 + 0.075 * i as f64;
+                patch(x, a, 0.085, 0.0375);
+                patch(x + 0.65, a, 0.095, 0.009);
+            }
+        }
+    }
+    for t in [0., 1.] {
+        let mid = geometry::scale(geometry::add(shell(t, 0.), shell(t, 0.5)), 0.5);
+        for j in 0..24 {
+            let a = shell(t, j as f64 / 24.);
+            let b = shell(t, (j + 1) as f64 / 24.);
+            if (t == 0.) == (s > 0.) {
+                p.triangle(mid, a, b);
+            } else {
+                p.triangle(mid, b, a);
+            }
+        }
+    }
     Part::new(
         if s > 0. { "pylon/l" } else { "pylon/r" },
         p.finish(),
@@ -176,6 +287,9 @@ fn spoiler_panel(b: &mut Builder, s: f64, lo: f64, hi: f64) {
         surface(b, 9, 4, (s > 0.) != top, |t, u| {
             xyz(t, u, if top { 1. } else { 0.91 })
         });
+        if top {
+            outline(b, 9, 4, 0, [true, true]);
+        }
         let edge = if top { 0. } else { 1. };
         surface(b, 9, 1, (s > 0.) != top, |t, k| {
             xyz(t, edge, mix(0.91, 1., k))
@@ -183,6 +297,43 @@ fn spoiler_panel(b: &mut Builder, s: f64, lo: f64, hi: f64) {
         surface(b, 4, 1, (s > 0.) == top, |u, k| {
             xyz(edge, u, mix(0.91, 1., k))
         });
+    }
+}
+
+// A narrow painted strip on each moving panel, following the exact upper
+// grid. Only true bay boundaries receive an end seam, not every loft cut.
+fn outline(b: &mut Builder, rows: usize, cols: usize, start: usize, ends: [bool; 2]) {
+    let stride = cols + 1;
+    let first = b.mesh.positions.len() - (rows + 1) * stride;
+    let mut line = |i: usize, j: usize, k: usize, l: usize| {
+        let point = |idx: usize| {
+            let mut q = b.mesh.positions[first + idx].map(f64::from);
+            q[1] += 0.014 * INCH;
+            q
+        };
+        let [a, c, d, e] = [i, j, k, l].map(point);
+        let inset = |p, q| geometry::add(p, geometry::scale(unit(sub(q, p)), 0.258 * INCH));
+        let mut face = [a, c, inset(c, d), inset(a, e)];
+        if cross(sub(c, a), sub(e, a))[1] < 0. {
+            face.reverse();
+        }
+        b.quad_uv(face, [[-4., 0.]; 4]);
+    };
+    for i in 0..rows {
+        for (j, k) in [(start, start + 1), (cols, cols - 1)] {
+            let p = i * stride + j;
+            let q = i * stride + k;
+            line(p, p + stride, q + stride, q);
+        }
+    }
+    for (end, i, j) in [(ends[0], 0, 1), (ends[1], rows, rows - 1)] {
+        if end {
+            for col in start..cols {
+                let p = i * stride + col;
+                let q = j * stride + col;
+                line(p, p + 1, q + 1, q);
+            }
+        }
     }
 }
 /// Selected numerical cross sections of the three canoe fairings, in
@@ -303,7 +454,10 @@ fn skins(groups: &mut BTreeMap<&str, Builder>, s: f64, a: f64, b: f64) {
         "leading"
     };
     let spoiler = SPOILERS.iter().any(|&(_, l, r)| a >= l && b <= r);
-    let rows = (((b - a) / 8.).ceil() as usize).max(3);
+    let rows = LAMP
+        .iter()
+        .find(|p| p.0 == a)
+        .map_or((((b - a) / 8.).ceil() as usize).max(3), |p| p.2);
     let at = |v| mix(a, b, v);
     let hinge_at = |z| if flap == "wing" { 0.9 } else { hinge(z, a, b) };
     let slot = |z| {
@@ -345,8 +499,17 @@ fn skins(groups: &mut BTreeMap<&str, Builder>, s: f64, a: f64, b: f64) {
             );
         } else {
             surface(groups.entry(slat).or_default(), rows, 8, reverse, |v, u| {
-                wing_point(at(v), 0.13 * u * u, s, top)
+                leading(at(v), u, s, top)
             });
+            if top && slat == "slat" {
+                outline(
+                    groups.get_mut(slat).unwrap(),
+                    rows,
+                    8,
+                    6,
+                    [[212., 325., 433., 542.].contains(&a), b == 650.],
+                );
+            }
         }
         surface(
             groups.entry("wing").or_default(),
@@ -389,6 +552,18 @@ fn skins(groups: &mut BTreeMap<&str, Builder>, s: f64, a: f64, b: f64) {
             surface(groups.entry(aft).or_default(), rows, 4, reverse, |v, u| {
                 wing_point(at(v), mix(split(at(v)) + 0.001, 1., u), s, top)
             });
+        }
+        if top && flap != "wing" {
+            outline(
+                groups.get_mut(aft).unwrap(),
+                rows,
+                if aft == flap { 5 } else { 4 },
+                0,
+                [
+                    [79., 198., 417.].contains(&a),
+                    [198., 412., 556.].contains(&b),
+                ],
+            );
         }
     }
     if spoiler {
@@ -453,8 +628,8 @@ pub fn wing(parts: &mut Vec<Part>, s: f64) {
     let hand = if s > 0. { "l" } else { "r" };
     let mut groups: BTreeMap<&str, Builder> = BTreeMap::new();
     let cuts = [
-        60.0_f64, 79., 86., 103., 132., 143., 179., 182., 198., 212., 222., 264., 311., 325., 359.,
-        409., 412., 417., 433., 542., 556., 650., 660., 670., 675.45,
+        60.0_f64, 79., 81.8, 86., 99.4, 103., 132., 143., 179., 182., 198., 212., 222., 264., 311.,
+        325., 359., 409., 412., 417., 433., 542., 556., 650., 660., 670., 675.45,
     ];
     for pair in cuts.windows(2) {
         skins(&mut groups, s, pair[0], pair[1]);
@@ -462,7 +637,12 @@ pub fn wing(parts: &mut Vec<Part>, s: f64) {
     for (name, l, r) in SPOILERS {
         spoiler_panel(groups.entry(name).or_default(), s, l, r);
     }
-    parts.push(super::engravings::add_wing(
+    for (name, body) in &mut groups {
+        if !matches!(*name, "wing" | "krueger" | "leading") {
+            super::engravings::moving(body, s, name);
+        }
+    }
+    parts.extend(super::engravings::add_wing(
         groups.entry("wing").or_default(),
         s,
         hand,
@@ -540,7 +720,6 @@ pub fn wing(parts: &mut Vec<Part>, s: f64) {
                 .finish(0.39, if color == 0x9faab1 { 0.61 } else { 0.08 }),
         );
     }
-    parts.push(pylon(s));
 }
 /// Rigid rotation around an engineering datum, optionally translated in metres.
 pub fn pivot(o: Point, axis: Point, angle: f64, delta: Point) -> Mat4 {
@@ -721,6 +900,161 @@ pub fn control_pose_with_roll(
             } else {
                 IDENTITY
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contracts::{station, MeshData};
+    use geometry::dot;
+
+    // Front-facing triangle hits as seen looking aft from the nose.
+    fn ray(mesh: &MeshData, y: f64, z: f64) -> Option<f64> {
+        mesh.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter_map(|tri| {
+                let [a, b, c] = tri.map(|i| station(mesh.positions[i as usize].map(f64::from)));
+                let u = sub(b, a);
+                let v = sub(c, a);
+                let det = cross(u, v)[0];
+                if det >= -1e-8 {
+                    return None;
+                }
+                let w = [0., y - a[1], z - a[2]];
+                let l = cross(w, v)[0] / det;
+                let r = cross(u, w)[0] / det;
+                (l >= -1e-7 && r >= -1e-7 && l + r <= 1.0000001)
+                    .then_some(a[0] + u[0] * l + v[0] * r)
+            })
+            .min_by(f64::total_cmp)
+    }
+
+    #[test]
+    fn both_lenses_visible_behind_each_leading_edge() {
+        let parts = crate::build(&[]);
+        let mesh = |name: &str| &parts.iter().find(|p| p.id == name).unwrap().mesh;
+        for (s, hand) in [(1., "l"), (-1., "r")] {
+            let skin = mesh(&format!("leading/{hand}"));
+            for z in [87.58, 95.1] {
+                let [a, b] = [false, true].map(|top| station(leading(z, 0., s, top)));
+                let y = (a[1] + b[1]) * 0.5;
+                let x = station(wing_point(z, 0., s, true))[0];
+                let lens = ray(mesh("landing-light"), y, z * s).unwrap();
+                let return_wall = ray(mesh("external-trim"), y, z * s).unwrap();
+                assert!(ray(skin, y, z * s).is_none());
+                assert!(x < lens && lens < return_wall);
+            }
+            for z in [80., 101.] {
+                let [x, y, z] = station(wing_point(z, 0., s, true));
+                assert!((ray(skin, y, z).unwrap() - x).abs() < 0.3);
+            }
+        }
+    }
+
+    #[test]
+    fn pylon_exterior_survives_back_face_culling() {
+        for side in [-1., 1.] {
+            let mut seams = Builder::new();
+            let p = pylon(side, &mut seams).mesh;
+            let seams = seams.finish();
+            seams.validate().unwrap();
+            for (q, n) in seams.positions.iter().zip(&seams.normals) {
+                let [x, y, z] = q.map(f64::from);
+                assert!((z - side * 191.5) * f64::from(n[2]) > 0.);
+                let [_, le, te, _, _] = sample(WING, z.abs()).unwrap();
+                if x >= le {
+                    let top = wing_point(z.abs(), (x - le) / (te - le), side, true);
+                    assert!(y < station(top)[1], "panel at {x}, {z}");
+                }
+            }
+            for i in 1..48 {
+                let outer = i * 25;
+                let inner = outer + 12;
+                for j in [outer, inner] {
+                    let lateral = p.positions[j][2] as f64 - side * 191.5 * INCH;
+                    assert!(lateral * p.normals[j][2] as f64 > 0.);
+                }
+            }
+            for tri in p.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| p.positions[i as usize].map(f64::from));
+                let normal = cross(sub(b, a), sub(c, a));
+                let sum = tri.iter().fold([0.; 3], |s, &i| {
+                    geometry::add(s, p.normals[i as usize].map(f64::from))
+                });
+                assert!(dot(normal, sum) > 0.);
+                for step in 0..=4 {
+                    let [x, y, z] = contracts::station(std::array::from_fn(|i| {
+                        mix(a[i], b[i], step as f64 / 4.)
+                    }));
+                    let [_, le, te, _, _] = sample(WING, z.abs()).unwrap();
+                    if x >= le {
+                        let top = wing_point(z.abs(), (x - le) / (te - le), side, true);
+                        assert!(y < station(top)[1], "pylon through wing at x={x}, z={z}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surface_finishes_are_per_triangle_and_follow_moving_panels() {
+        let parts = crate::build(&[]);
+        for p in &parts {
+            let expected = match p.id.split('/').next().unwrap() {
+                "belly-antennas" => -5.,
+                "pylon" => -3.,
+                "aileron" | "slat" | "flap-in-aft" | "flap-out-aft" => -4.,
+                x if x.starts_with("spoiler-") || x.starts_with("track-") => -4.,
+                _ => continue,
+            };
+            let mut found = false;
+            for tri in p.mesh.indices.as_chunks::<3>().0 {
+                let uv = tri.map(|k| p.mesh.uvs[k as usize]);
+                if uv.contains(&[expected, 0.]) {
+                    assert_eq!(uv, [[expected, 0.]; 3], "{}", p.id);
+                    found = true;
+                }
+            }
+            assert!(found, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn main_well_overlaps_both_skins_but_only_the_lower_faces_down() {
+        let parts = crate::build(&[]);
+        for (hand, s) in [("l", 1.), ("r", -1.)] {
+            let wing = &parts
+                .iter()
+                .find(|p| p.id == format!("wing/{hand}"))
+                .unwrap()
+                .mesh;
+            let mut found = [false; 2];
+            for tri in wing.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| station(wing.positions[i as usize].map(f64::from)));
+                let [x, y, z] = geometry::scale(geometry::add(a, geometry::add(b, c)), 1. / 3.);
+                let z = s * z;
+                if !(677.5..=718.2).contains(&x) || z > 131. {
+                    continue;
+                }
+                let n = unit(cross(sub(b, a), sub(c, a)));
+                if n[1].abs() < 0.5 {
+                    continue;
+                }
+                let leading = station(wing_point(z, 0., s, true))[0];
+                let trailing = station(wing_point(z, 1., s, true))[0];
+                let mid = station(layer(z, (x - leading) / (trailing - leading), s, 0.5))[1];
+                let upper = y > mid;
+                found[usize::from(upper)] = true;
+                assert_eq!(n[1] > 0., upper);
+                assert!(tri
+                    .iter()
+                    .all(|&i| (wing.normals[i as usize][1] > 0.) == upper));
+            }
+            assert_eq!(found, [true; 2]);
         }
     }
 }

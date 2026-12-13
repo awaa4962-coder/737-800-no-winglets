@@ -1,4 +1,4 @@
-//! Node's built-in crypto and zlib are used only as build-time codecs.
+//! Build-time codecs use Node crypto/zlib and optional 7-Zip for Wasm deflate.
 //! No npm modules, shell evaluation, network downloads or runtime JS engine.
 use super::Result;
 use std::{
@@ -32,7 +32,7 @@ pub fn sha256(data: &[u8]) -> Result<String> {
 }
 
 pub fn gzip(data: &[u8]) -> Result<Vec<u8>> {
-    node("const z=require('node:zlib'),d=require('node:fs').readFileSync(0);const b=z.gzipSync(d,{level:9});b[9]=255;process.stdout.write(b)",data)
+    node(include_str!("gzip.cjs"), data)
 }
 
 pub fn base64(data: &[u8]) -> String {
@@ -83,6 +83,24 @@ mod tests {
         assert_eq!(
             sha256(b"abc").unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+    #[test]
+    fn wasm_gzip_is_reproducible_and_has_no_filename_or_clock() {
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        for _ in 0..512 {
+            // Custom section with a one-byte name and no payload.
+            wasm.extend_from_slice(b"\0\x02\x01x");
+        }
+        let packed = gzip(&wasm).unwrap();
+        assert_eq!(packed, gzip(&wasm).unwrap());
+        assert_eq!(&packed[..10], &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255]);
+        assert_eq!(
+            node(
+                "process.stdout.write(require('node:zlib').gunzipSync(require('node:fs').readFileSync(0)))",
+                &packed,
+            ).unwrap(),
+            wasm
         );
     }
     #[test]

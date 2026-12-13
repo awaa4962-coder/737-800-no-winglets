@@ -34,6 +34,49 @@ fn text(out: &mut String, xy: (f32, f32), size: (f32, f32), words: &str, color: 
         "text\t{color}\t{x}\t{y}\t{width}\t1\t{words}\t{font} {em}px Arial,sans-serif"
     );
 }
+pub fn nose_number(name: Livery) -> String {
+    let mut out = String::new();
+    for (row, x) in [(0, 325), (96, 52)] {
+        let _ = writeln!(out, "rect\t#8b1c2c\t{x}\t{}\t6\t94", row + 1);
+        let (number, width) = if name == Livery::Peacock {
+            ("5701", 114.)
+        } else {
+            ("05", 57.)
+        };
+        text(
+            &mut out,
+            (192., (row + 68) as f32),
+            (width, 51.),
+            number,
+            "#202329",
+            "500",
+        );
+    }
+    out
+}
+
+pub fn tire(nose: bool) -> String {
+    let mut out = String::from("rect\t#26272a\t0\t0\t1024\t256\n");
+    let (size, w) = if nose {
+        ("27 × 7.75 – 15", 141)
+    } else {
+        ("H44.5 × 16.5 – 21", 177)
+    };
+    // The opposite sidewall is rotated by 180°, not reflected.
+    for (y, s) in [(32, -1), (224, 1)] {
+        let _ = writeln!(
+            out,
+            "text\t#4f5152\t512\t{}\t{}\t{s}\t{size}\t600 21px Arial,sans-serif",
+            y + 7 * s,
+            s * w
+        );
+        for k in [-24, 21] {
+            let _ = writeln!(out, "rect\t#393a3c\t0\t{}\t1024\t{}", y + k * s, 2 * s);
+        }
+    }
+    out
+}
+
 pub fn body(name: Livery, bounds: Bounds) -> String {
     let mut out = String::with_capacity(23_000);
     for right in [false, true] {
@@ -210,8 +253,431 @@ pub fn body(name: Livery, bounds: Bounds) -> String {
                 "italic 900",
             );
         }
+        // Mark the metal, including the unbranded skin. Project every edge
+        // through the same station profile as the bitmap and its zoom tiles.
+        let ink = match name {
+            Livery::Jinbei => "#e2eef2",
+            Livery::Peacock => "#b6788e",
+            Livery::Plain => "#60595b",
+        };
+        let red = if name == Livery::Jinbei {
+            "#e6e6d7"
+        } else {
+            "#963f43"
+        };
+        let grey = "rgba(53,62,67,.55)";
+        let stroke = |out: &mut String, points: &[(f32, f32)], color: &str, weight: f32| {
+            let _ = write!(out, "stroke\t{color}\t0\t0\t1\t1\t");
+            for (i, &(x, y)) in points.iter().enumerate() {
+                let (a, b) = at(x, y);
+                let _ = write!(out, "{}{a:.2} {b:.2}", if i == 0 { "M" } else { "L" });
+            }
+            let _ = writeln!(out, "\t{}", width(weight));
+        };
+        let ring =
+            |out: &mut String, x: f32, y: f32, w: f32, h: f32, r: f32, c: &str, weight: f32| {
+                let mut points = Vec::with_capacity(33);
+                for (sq, dx, dy) in [(0, 1., 1.), (1, -1., 1.), (2, -1., -1.), (3, 1., -1.)] {
+                    let xx = x + dx * (w * 0.5 - r);
+                    let yy = y + dy * (h * 0.5 - r);
+                    // A straight station line can be curved in the unrolled chart.
+                    for i in 0..=4 {
+                        let a = (sq * 4 + i) as f32 * PI / 8.;
+                        points.push((xx + r * a.cos(), yy + r * a.sin()));
+                    }
+                    for i in 1..4 {
+                        let v = 1. - i as f32 * 0.5;
+                        points.push(if sq % 2 == 0 {
+                            (x + dx * (w * 0.5 - r) * v, y + dy * h * 0.5)
+                        } else {
+                            (x + dx * w * 0.5, y + dy * (h * 0.5 - r) * v)
+                        });
+                    }
+                }
+                points.push(points[0]);
+                stroke(out, &points, c, weight);
+            };
+        for (x, y, wx, hy) in [
+            (214., 819., 28., 11.),
+            (70., 790., 5.75, 6.25),
+            (94., 779., 4.75, 4.1),
+            (1167.2, 791., 2.55, 2.05),
+        ] {
+            if !right && (x == 94. || x > 1000.) {
+                continue;
+            }
+            for dx in [-1., 1.] {
+                for dy in [-1., 1.] {
+                    let color = if x != 214. {
+                        red
+                    } else if name == Livery::Jinbei {
+                        "#c2deea"
+                    } else if dx > 0. && name == Livery::Peacock {
+                        "#dfbacb"
+                    } else {
+                        "#87494b"
+                    };
+                    let (a, b) = (x + wx * dx, y + hy * dy);
+                    let k = if x == 214. { 3. } else { 1.2 };
+                    stroke(
+                        &mut out,
+                        &[(a, b - k * dy), (a, b), (a - k * dx, b)],
+                        color,
+                        if x == 214. { 0.45 } else { 0.23 },
+                    );
+                }
+            }
+        }
+        word(
+            &mut out,
+            223.4,
+            819.8,
+            7.,
+            0.86,
+            "STATIC PORTS",
+            ink,
+            "bold",
+        );
+        word(
+            &mut out,
+            223.4,
+            818.59,
+            9.,
+            0.52,
+            "DO NOT PLUG OR DEFORM HOLES",
+            ink,
+            "bold",
+        );
+        for (x, y, d) in [(208.65, 818.9, 11.), (70., 790., 6.25)] {
+            word(
+                &mut out,
+                x,
+                y + d + 0.45,
+                7.2,
+                0.95,
+                "DO NOT PAINT",
+                red,
+                "bold",
+            );
+            word(
+                &mut out,
+                x,
+                y - d - 1.05,
+                5.8,
+                0.88,
+                "KEEP CLEAN",
+                red,
+                "bold",
+            );
+        }
+        word(&mut out, -27.8, 819.2, 4.8, 0.86, "NO PAINT", grey, "bold");
+        if right {
+            let (a, b) = at(94., 779.);
+            let _ = writeln!(
+                out,
+                "path\t#398943\t{a}\t{b}\t{}\t{}\tM-1 0a1 1 0 1 1 2 0a1 1 0 1 1 -2 0Z",
+                width(1.115),
+                at(94., 777.885).1 - b
+            );
+            word(&mut out, 94., 784.2, 4.5, 1.05, "OXYGEN", grey, "bold");
+            word(
+                &mut out,
+                49.,
+                786.4,
+                7.7,
+                0.75,
+                "GROUND INTERPHONE",
+                grey,
+                "bold",
+            );
+            ring(&mut out, 49., 790., 5.3, 4.5, 0.68, grey, 0.18);
+            word(
+                &mut out,
+                34.,
+                789.,
+                7.9,
+                0.78,
+                "EXTERNAL POWER",
+                red,
+                "bold",
+            );
+            ring(&mut out, 1153.5, 795.1, 9.8, 5.8, 1.15, grey, 0.21);
+            word(
+                &mut out,
+                1153.5,
+                799.15,
+                9.,
+                0.55,
+                "NEGATIVE PRESSURE RELIEF",
+                grey,
+                "bold",
+            );
+            ring(&mut out, 1185., 790., 15.64, 8.7, 1.05, "#ad4943", 0.7);
+            word(
+                &mut out, 1185., 794.18, 3.4, 0.65, "DANGER", "#fff9dc", "bold",
+            );
+            for (x, y, h) in [(1184., 798.8, 2.9), (1186., 783.1, 1.4)] {
+                word(
+                    &mut out,
+                    x,
+                    y + h * 0.72,
+                    7.5,
+                    0.64,
+                    "SAFETY RELIEF VALVE",
+                    grey,
+                    "bold",
+                );
+                word(
+                    &mut out,
+                    x,
+                    y - h * 0.83,
+                    4.2,
+                    0.57,
+                    "STATIC PORT",
+                    grey,
+                    "bold",
+                );
+                word(
+                    &mut out,
+                    x,
+                    y - h * 0.83 - 0.73,
+                    8.,
+                    0.53,
+                    "DO NOT PLUG OR OBSTRUCT",
+                    grey,
+                    "bold",
+                );
+            }
+        } else {
+            let rail = |t: f32| (68. + 11. * t - 3. * t * t, 884. - 88. * t);
+            for i in 0..18 {
+                stroke(
+                    &mut out,
+                    &[rail(i as f32 / 18.), rail((i + 1) as f32 / 18.)],
+                    if i % 2 == 0 { "#a83c45" } else { "#eeeae2" },
+                    0.78,
+                );
+            }
+            for (i, b) in "AIRBRIDGE".as_bytes().iter().enumerate() {
+                let (x, y) = rail(0.2 + i as f32 * 0.067);
+                word(
+                    &mut out,
+                    x - 2.25,
+                    y,
+                    1.5,
+                    2.15,
+                    &(*b as char).to_string(),
+                    "#a83c45",
+                    "bold",
+                );
+            }
+            ring(&mut out, 285., 769.5, 12.4, 5.3, 1., grey, 0.17);
+        }
+        // Window plugs retain the underlying livery, unlike a glazed pane.
+        for x in [154., 172.] {
+            if x == 172. || right {
+                ring(&mut out, x, 846.08, 10.08, 14.06, 3.39, "#b5b8b8", 0.14);
+            }
+        }
+        // One source of truth for the door skin, opening, placards and jamb.
+        for (id, s, x, y, w, h) in contracts::DOORS {
+            if right != (s < 0.) {
+                continue;
+            }
+            let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
+            let cargo = id.starts_with("cargo");
+            let exit = id.starts_with("exit");
+            let offset = if cargo {
+                0.1
+            } else if exit {
+                1.54
+            } else {
+                0.85
+            };
+            for (color, thickness) in [
+                ("rgba(241,241,235,.90)", if cargo { 0.69 } else { 1.75 }),
+                ("#485059", if cargo { 0.33 } else { 0.89 }),
+            ] {
+                ring(
+                    &mut out,
+                    x,
+                    y + h * 0.5,
+                    w + 2. * offset,
+                    h + 2. * offset,
+                    if cargo { 3.1 } else { 4. + offset },
+                    color,
+                    thickness,
+                );
+            }
+            if exit {
+                ring(&mut out, x, y + h - 3.655, 6.7, 3.25, 0.66, grey, 0.16);
+                word(
+                    &mut out,
+                    x,
+                    y + h - 3.28,
+                    5.65,
+                    0.58,
+                    "EMERGENCY EXIT",
+                    red,
+                    "bold",
+                );
+                word(&mut out, x, y + h - 4.13, 1.9, 0.58, "PUSH", red, "bold");
+            } else {
+                if !cargo {
+                    let (left, top) = at(x - w * 0.5, y - 0.28);
+                    let _ = writeln!(
+                        out,
+                        "path\t#888782\t{left}\t{top}\t{}\t{}\tM0 0H{w}l-1.9 1.45H1.9Z",
+                        width(1.),
+                        at(x, y - 1.28).1 - top
+                    );
+                    let py = y + h * 0.815;
+                    word(&mut out, x, py, 7.5, 1.1, "EMERGENCY", red, "bold");
+                    word(&mut out, x, py - 1.25, 3., 1.1, "EXIT", red, "bold");
+                    for dy in [0.29, 0.64] {
+                        ring(
+                            &mut out,
+                            x - w * 0.5 + w * 0.155 - 2.7,
+                            y + h * (1. - dy),
+                            w * 0.31,
+                            1.38,
+                            0.27,
+                            grey,
+                            0.13,
+                        );
+                    }
+                }
+                let py = y + h * if cargo { 0.49 } else { 0.54 };
+                word(&mut out, x, py - 4.8, 2.7, 0.83, "OPEN", red, "bold");
+                let a = x - sign * 5.6;
+                stroke(
+                    &mut out,
+                    &[
+                        (x - sign * 3., py + 2.6),
+                        (a + sign, py + 2.45),
+                        (a, py + 1.85),
+                        (a + sign * 0.5, py + 1.95),
+                    ],
+                    red,
+                    0.19,
+                );
+            }
+        }
+        for (x, y, w, h) in [
+            (508., 773., 21., 9.),
+            (538., 773., 28., 9.),
+            (558., 782., 11., 8.),
+            (624., 767., 23., 9.),
+            (655., 767., 28., 9.),
+            (682., 767., 19., 9.),
+            (815., 774., 28., 11.),
+            (847., 776., 24., 11.),
+            (450., 766.5, 24., 6.2),
+            (1292., 828., 26., 9.),
+            (1335., 835., 27., 10.),
+            (1372., 843., 18., 7.),
+        ] {
+            ring(&mut out, x, y, w, h, 1.1, grey, 0.15);
+        }
+        word(&mut out, 1273.7, 885.5, 9.8, 1.5, "STAB TRIM", grey, "bold");
+        for (i, (x, y)) in [
+            (1286.69, 879.19),
+            (1287.09, 877.94),
+            (1287.48, 876.70),
+            (1287.85, 875.47),
+            (1288.20, 874.25),
+            (1288.54, 873.04),
+            (1288.88, 871.83),
+            (1289.20, 870.62),
+            (1289.52, 869.42),
+            (1289.84, 868.23),
+            (1290.14, 867.03),
+            (1290.45, 865.84),
+            (1290.75, 864.65),
+            (1291.05, 863.46),
+            (1291.35, 862.27),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let degree = i as i32 - 4;
+            let w = if i % 2 == 0 { 2.6 } else { 1.4 };
+            stroke(
+                &mut out,
+                &[(x - 7.8 - w, y), (x - 7.8, y)],
+                if (0..=5).contains(&degree) {
+                    "#277c4e"
+                } else {
+                    grey
+                },
+                0.52,
+            );
+            if matches!(degree, -4 | 0 | 5 | 10) {
+                word(
+                    &mut out,
+                    x - 12.7,
+                    y - 0.44,
+                    1.8,
+                    1.15,
+                    &degree.to_string(),
+                    grey,
+                    "bold",
+                );
+            }
+        }
+        // Map the service chart from X/Z to the same arc coordinates as
+        // the lower skin. Clip at the keel so the two halves of GROUND AIR
+        // cannot overwrite the opposite crown row or mirror one another.
+        let belly = |x: f32, z: f32| {
+            let p = airframe::belly(x as f64, z as f64);
+            (x, contracts::station(p)[1] as f32)
+        };
+        let page = if right { 512 } else { 0 };
+        let _ = writeln!(out, "clip\t#fff\t0\t{page}\t1\t1\tM0 0H4096V512H0Z");
+        for (a, b, z) in [(497., 674., 53.), (557., 661., 13.8)] {
+            let pts: Vec<_> = (0..=20)
+                .map(|i| belly(a + (b - a) * i as f32 / 20., z))
+                .collect();
+            stroke(&mut out, &pts, grey, 0.19);
+        }
+        for x in [508., 557., 661.] {
+            stroke(&mut out, &[belly(x, 0.), belly(x, 56.)], grey, 0.17);
+            let _ = write!(out, "path\t{grey}\t0\t0\t1\t1\t");
+            for i in 0..12 {
+                let (u, v) = belly(x + 1.12, 53. - i as f32 * 4.5);
+                let (a, b) = at(u, v);
+                let _ = write!(
+                    out,
+                    "M{a:.2} {b:.2}m-.42 0a.42 .42 0 1 0 .84 0a.42 .42 0 1 0 -.84 0Z"
+                );
+            }
+            out.push('\n');
+        }
+        for (x, z, w, h, label) in [
+            (595., 0., 18., 13., "GROUND AIR"),
+            (548., -36., 15.2, 8.1, "PNEUMATIC"),
+            (1133., -13., 12.5, 8.8, "POTABLE WATER"),
+            (1068., 28., 21., 12., "LAVATORY SERVICE"),
+        ] {
+            if z != 0. && right != (z < 0.) {
+                continue;
+            }
+            let (u, v) = belly(x, z);
+            let (a, b) = at(u, v);
+            let up = if z < 0. && x > 700. { -1. } else { 1. };
+            let em = (b - at(x, belly(x, z.abs() + h * 0.19).1).1).abs();
+            let _ = writeln!(
+                out,
+                "text\t#45484c\t{a}\t{}\t{}\t{}\t{label}\tbold {em}px Arial,sans-serif",
+                b + 0.35 * em * sign * up,
+                width(w * 0.72) * up,
+                sign * up
+            );
+        }
+        out.push_str("restore\t#fff\t0\t0\t1\t1\n");
         // Skin joints, in the same side elevation datum as the fuselage.
         let mut path = String::new();
+        let mut rivets = String::new();
         for (a, b, y) in [
             (151., 386., 813.),
             (397., 565., 813.),
@@ -221,17 +687,24 @@ pub fn body(name: Livery, bounds: Bounds) -> String {
         ] {
             for i in 0..=24 {
                 let (x, y) = at(a + (b - a) * (i as f32 / 24.), y);
-                let _ = write!(path, "{}{x:.2} {y:.2}", if i == 0 { "M" } else { "L" });
+                let cmd = if i == 0 { "M" } else { "L" };
+                let _ = write!(path, "{cmd}{x:.2} {y:.2}");
+                let _ = write!(rivets, "{cmd}{x:.2} {:.2}", y - 2.);
             }
         }
+        let other_row = rivets.clone();
         for x in [204., 304., 480., 707., 906., 1060., 1140.] {
             for (a, b) in [(766., 830.), (861., 899.)] {
                 let (u, v) = at(x, a);
                 let y = at(x, b).1;
                 let _ = write!(path, "M{u} {v}V{y}");
+                let _ = write!(rivets, "M{} {v}V{y}M{} {v}V{y}", u - 2., u + 2.);
             }
         }
         let _ = writeln!(out, "stroke\trgba(55,59,61,.20)\t0\t0\t1\t1\t{path}\t.45");
+        // A dash pattern with round caps gives a row of countersunk fasteners
+        // with no per-rivet allocations, including during detail-tile redraw.
+        let _ = writeln!(out, "fasteners\trgba(66,70,73,.39)\t0\t0\t1\t1\t{rivets}\t.44\nfasteners\trgba(66,70,73,.39)\t0\t4\t1\t1\t{other_row}\t.44");
     }
     out
 }
@@ -284,6 +757,16 @@ pub fn fin(name: Livery) -> String {
     out
 }
 
+pub fn wing_mark() -> String {
+    // Two 1536×256 charts. The old vector title belongs on the fuselage;
+    // use the original block lettering and dimensions on the wings.
+    let mut ink = String::from("transparent\n");
+    for (y, line) in [(135, "B-5701"), (391, "中国东方航空")] {
+        let _ = writeln!(ink, "label\t#28323b\t768\t{y}\t1\t1\t{line}\t600 202px \"Microsoft YaHei\", \"Noto Sans CJK SC\", sans-serif");
+    }
+    ink
+}
+
 /// The native 1024-pixel nacelle chart only has ink between rows 608 and
 /// 735. The matching UV chart uses this lossless strip, not a 512px resample.
 pub fn fish() -> String {
@@ -334,6 +817,45 @@ pub fn fish() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maintenance_stencils_survive_plain_and_livery_changes() {
+        for livery in [Livery::Plain, Livery::Peacock, Livery::Jinbei] {
+            let ops = body(livery, |_| (738., 910.));
+            assert!(!ops.contains("NaN"));
+            for (label, n) in [
+                ("STATIC PORTS", 2),
+                ("PUSH", 4),
+                ("EMERGENCY EXIT", 4),
+                ("OPEN", 6),
+                ("EXTERNAL POWER", 1),
+                ("GROUND AIR", 2),
+                ("LAVATORY SERVICE", 1),
+                ("PNEUMATIC", 1),
+                ("POTABLE WATER", 1),
+                ("OXYGEN", 1),
+                ("STAB TRIM", 2),
+            ] {
+                assert_eq!(ops.matches(&format!("\t{label}\t")).count(), n);
+            }
+            assert_eq!(ops.matches("fasteners\t").count(), 4);
+            assert_eq!(ops.contains("B-5701"), livery == Livery::Peacock);
+        }
+        assert_eq!(nose_number(Livery::Peacock).matches("\t5701\t").count(), 2);
+        assert_eq!(nose_number(Livery::Jinbei).matches("\t05\t").count(), 2);
+        for nose in [true, false] {
+            let chart = tire(nose);
+            let orientations: Vec<_> = chart
+                .lines()
+                .filter(|l| l.starts_with("text\t"))
+                .map(|l| {
+                    let f: Vec<_> = l.split('\t').collect();
+                    (f[4].starts_with('-'), f[5].starts_with('-'))
+                })
+                .collect();
+            assert_eq!(orientations, [(true, true), (false, false)]);
+        }
+    }
+
     #[test]
     fn both_sides_are_upright() {
         let ops = body(Livery::Peacock, |_| (750., 900.));

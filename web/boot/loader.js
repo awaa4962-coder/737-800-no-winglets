@@ -29,6 +29,30 @@
     const main = '%%ENTRY%%';
     const decoder = new TextDecoder();
     const toBytes = base64 => Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+    async function expand(packed) {
+      // Match xtask::ui_payload. Only markup/styles use this alphabet.
+      const alphabet=[];
+      for(let c=33;c<=126;c++)if(![34,38,39,60,62].includes(c))alphabet.push(c);
+      const start=packed.indexOf('.')+1, bytes=new Uint8Array(+packed.slice(0,start-1));
+      for(let i=start,j=0;i<packed.length;i+=5){
+        let n=0;
+        for(let k=4;k>=0;k--)n=n*85+alphabet.indexOf(packed.charCodeAt(i+k));
+        for(let k=0;k<4&&j<bytes.length;k++)bytes[j++]=n>>>(8*k);
+      }
+      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return new Response(stream).text();
+    }
+    const style=lookup('ui-style');
+    if(style?.dataset.gzip) {
+      const [css,markup]=await Promise.all([expand(style.dataset.gzip),expand(style.dataset.controls)]);
+      const blocks=markup.split('\0'), slots=document.querySelectorAll('template[data-ui]');
+      if(blocks.length!==slots.length) throw Error('工作台组件数量不匹配');
+      const parser=new DOMParser();
+      slots.forEach((slot,i)=>slot.replaceWith(...parser.parseFromString(blocks[i],'text/html').body.childNodes));
+      delete style.dataset.controls;
+      style.textContent=css;
+      delete style.dataset.gzip;
+    }
     async function verify(bytes, sha256) {
       if (!globalThis.crypto?.subtle) throw Error('资源校验需要 HTTPS、localhost 或本地离线版。');
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -181,8 +205,9 @@
       const canvas=typeof OffscreenCanvas==='function'?new OffscreenCanvas(width,height):document.createElement('canvas');
       canvas.width=width;canvas.height=height;
       const ctx=canvas.getContext('2d');
-      ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);
       const lines=commands.split('\n');
+      if(lines[0]==='transparent')lines.shift();
+      else {ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);}
       // Optional source rectangle in the same pixel space as the vector
       // instructions. Crop *before* compositing so fine type stays vector.
       const box=lines[0]?.startsWith('crop\t')?lines.shift().split('\t').slice(1).map(Number):null;
@@ -208,10 +233,16 @@
         else if(op==='clip'){ctx.save();ctx.clip(new Path2D(value));}
         else if(op==='restore')ctx.restore();
         else if(op==='rect')ctx.fillRect(0,0,1,1);
-        else if(op==='text') {
+        else if(op==='label') {
+          ctx.font=extra;ctx.textAlign='center';ctx.textBaseline='middle';
+          ctx.fillText(value,0,0,1390);
+        } else if(op==='text') {
           ctx.font=extra;ctx.textAlign='center';ctx.textBaseline='alphabetic';
           ctx.scale(1/Math.max(.001,ctx.measureText(value).width),1);
           ctx.fillText(value,0,0);
+        } else if(op==='fasteners'){
+          ctx.save();ctx.lineCap='round';ctx.setLineDash([.04,4.7]);ctx.strokeStyle=color;
+          ctx.lineWidth=+extra;ctx.stroke(new Path2D(value));ctx.restore();
         } else if(op==='stroke'){
           ctx.strokeStyle=color;ctx.lineWidth=+extra;ctx.stroke(new Path2D(value));
         } else throw Error('Invalid raster instruction');
@@ -234,7 +265,7 @@
           // One promise chain serializes these jobs. Reuse the worker and a
           // single decoded source during camera motion, release both on idle.
           if(!painter){
-            const source=rasterize.toString()+'\nconst cache={};self.onmessage=async({data})=>{try{const bitmap=await rasterize(data,cache);self.postMessage(bitmap,[bitmap]);}catch{self.postMessage(null)}}';
+            const source='const rasterize=('+rasterize.toString()+');\nconst cache={};self.onmessage=async({data})=>{try{const bitmap=await rasterize(data,cache);self.postMessage(bitmap,[bitmap]);}catch{self.postMessage(null)}}';
             url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
             painter=new Worker(url);
           }
@@ -259,7 +290,25 @@
     }
     const expired=g=>stopped||suspended||generation!==g;
     createJobs();
+    let bayModule,bayLoading;
+    function loadBays(){
+      if(bayModule||bayLoading||stopped)return;
+      bayLoading=load('bays').then(data=>WebAssembly.instantiate(data)).then(({instance})=>{
+        bayModule=instance.exports;
+        pending.delete('bays');
+        if(!stopped)wake();
+      }).catch(()=>{
+        pending.delete('bays');
+        if(!stopped && status)status.textContent='检修舱资源未就绪，请重新点选。';
+      }).finally(()=>{bayLoading=null;});
+    }
     const host = {
+      bay(index,out,size){
+        if(!bayModule){loadBays();return 0;}
+        if(!out)return bayModule.bay_build(index);
+        new Uint8Array(memory().buffer,out,size).set(new Uint8Array(bayModule.memory.buffer,bayModule.bay_data(),size));
+        return size;
+      },
       dispatch_detail:(p,n)=>stopped||suspended?0:(detail?.(p,n)??0),
       field(p,n,out,capacity) {
         const value=document.querySelector(text(p,n))?.value||'';
@@ -268,7 +317,12 @@
       dom(p,n,k,m,v,b) {
         const field=text(k,m),value=text(v,b);
         for(const node of document.querySelectorAll(text(p,n))) {
-          if(field==='lead'){
+          if(field==='anchor'){
+            const anchor=document.querySelector('button[data-action="'+value+'"]')?.parentElement;
+            node.hidden=!anchor||value==='78';
+            if(!node.hidden&&anchor.nextElementSibling!==node)anchor.after(node);
+          }
+          else if(field==='lead'){
             if(!node.lead){
               const s=node.parentNode.firstElementChild;
               const make=(p,t)=>p.appendChild(document.createElementNS(s.namespaceURI,t));
@@ -367,28 +421,48 @@
       const abi=typeof api.abi_version==='function'?api.abi_version():api.abi_version.value;
       if(abi!==manifest.format)throw Error('WebAssembly 接口版本不匹配，请刷新页面。');
     }
+    // Keep DOM projection and picking in native display pixels. Only the
+    // render target is supersampled; a zoom gesture must not change speed.
+    const quality=document.querySelector('[data-quality]');
+    let viewWidth=0,viewHeight=0,extreme=false;
+    const maxBuffer=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+    const viewport=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
     function size() {
       const {width,height}=canvas.getBoundingClientRect();
       lookup('flow-tags').value=String(Math.round(width));
       const w=Math.max(1, Math.round(width*devicePixelRatio));
       const h=Math.max(1, Math.round(height*devicePixelRatio));
-      const changed=canvas.width!==w||canvas.height!==h;
-      if(changed){canvas.width=w;canvas.height=h;}
+      const next=quality?.value==='1';
+      const scale=Math.min(next?2:1,maxBuffer/w,maxBuffer/h,viewport[0]/w,viewport[1]/h);
+      const rw=Math.max(1,Math.floor(w*scale)),rh=Math.max(1,Math.floor(h*scale));
+      const changed=viewWidth!==w||viewHeight!==h||next!==extreme||canvas.width!==rw||canvas.height!==rh;
+      if(canvas.width!==rw)canvas.width=rw;
+      if(canvas.height!==rh)canvas.height=rh;
+      viewWidth=w;viewHeight=h;extreme=next;
       return changed;
     }
     function resize() {
-      if(!suspended&&size()){api.resize(canvas.width,canvas.height);wake();}
+      if(!suspended&&size()){
+        api.resize(viewWidth,viewHeight);
+        input(14,+extreme,gl.drawingBufferWidth,gl.drawingBufferHeight);
+      }
     }
     function input(kind,a=0,b=0,c=0,d=0) {
       if(!stopped&&!failed&&!suspended){api.input(kind,a,b,c,d);wake();}
     }
     size();
-    api.start(canvas.width,canvas.height);
+    api.start(viewWidth,viewHeight);
     if(failed)return;
+    if(quality){
+      if(extreme)input(14,1,gl.drawingBufferWidth,gl.drawingBufferHeight);
+      listen(quality,'change',resize);
+    }
     const reduced=matchMedia('(prefers-reduced-motion: reduce)');
     if(reduced.matches)input(13,1);
     listen(reduced,'change',e=>input(13,+e.matches));
     if(loading)loading.hidden=true;
+    if(main==='core' && (offline||!navigator.connection?.saveData))
+      requestAnimationFrame(()=>requestAnimationFrame(loadBays));
     if(!offline)requestAnimationFrame(()=>requestAnimationFrame(()=>preload(manifest.preload?.[main])));
     const observer=new ResizeObserver(resize);
     observer.observe(canvas);
@@ -397,8 +471,8 @@
       listen(canvas,name,event=>{
         if(kind===1)canvas.setPointerCapture(event.pointerId);
         const r=canvas.getBoundingClientRect();
-        if(r.width&&r.height)input(kind,(event.clientX-r.left)*canvas.width/r.width,
-          (event.clientY-r.top)*canvas.height/r.height,event.button,event.pointerId);
+        if(r.width&&r.height)input(kind,(event.clientX-r.left)*viewWidth/r.width,
+          (event.clientY-r.top)*viewHeight/r.height,event.button,event.pointerId);
       });
     }
     listen(canvas,'wheel',event=>{

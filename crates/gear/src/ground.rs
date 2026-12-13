@@ -113,7 +113,8 @@ pub fn props() -> Vec<Part> {
             .collect();
         metal.tube(&ring, 0.16, 6);
         cloth.cylinder(p(0., 0., 2.1), p(0., 0., 3.2), 0.48, 10);
-        ribbon(&mut cloth, &mut reflective, p(0., -1., 3.75), 16.);
+        cloth.mesh.uvs.fill([0., 0.]);
+        ribbon(&mut cloth, &mut reflective, p(0., -1., 3.75), 16., 0.07);
         let id = if x == 92. {
             "steering-bypass-pin"
         } else {
@@ -121,7 +122,7 @@ pub fn props() -> Vec<Part> {
         };
         for (suffix, b, mat) in [
             ("", metal, CHROME),
-            ("/cloth", cloth, (0xc72731, 0.75, 0.02)),
+            ("/cloth", cloth, (0xffffff, 0.75, 0.02)),
             ("/thread", reflective, PAINT),
         ] {
             emit(&mut out, &format!("{id}{suffix}"), b, [0.; 3], 1., mat);
@@ -144,7 +145,10 @@ pub fn props() -> Vec<Part> {
         cover.frustum(q(-0.19), q(1.09), 0.76, 1.05, 16);
         metal.cylinder(q(0.99), q(1.09), 1.08, 14);
         band.cylinder(q(0.1), q(0.27), 0.95, 14);
-        ribbon(&mut cloth, &mut reflective, q(0.6), 17.);
+        // The upper streamers blow forward, clear of the lower starboard
+        // probe and the cheeks that widen toward the bottom of the radome.
+        let drift = if tip[1] > 820. { -0.32 } else { 0.07 };
+        ribbon(&mut cloth, &mut reflective, q(0.6), 17., drift);
     }
     for (id, b, m) in [
         ("wheel-chocks", yellow, (0xe5af19, 0.88, 0.01)),
@@ -153,19 +157,19 @@ pub fn props() -> Vec<Part> {
         ("pitot-cover/thread", reflective, PAINT),
         ("pitot-cover/metal", metal, CHROME),
         ("pitot-cover", cover, (0xef3227, 0.71, 0.02)),
-        ("pitot-cover/cloth", cloth, (0xc72731, 0.75, 0.02)),
+        ("pitot-cover/cloth", cloth, (0xffffff, 0.75, 0.02)),
     ] {
         emit(&mut out, id, b, [0.; 3], 1., m)
     }
     out
 }
-fn ribbon(red: &mut Builder, white: &mut Builder, p: Point, len: f64) {
+fn ribbon(red: &mut Builder, white: &mut Builder, p: Point, len: f64, drift: f64) {
     // Develop each printed face in its own handed local frame.
     for side in [-1., 1.] {
         let q = |u: f64, v: f64, z: f64| {
             add(
                 p,
-                [u * side + v * 0.07, -v, side * z + 0.4 * (v * 0.37).sin()],
+                [u * side + v * drift, -v, side * z + 0.4 * (v * 0.37).sin()],
             )
         };
         for i in 0..16 {

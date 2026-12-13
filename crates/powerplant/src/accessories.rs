@@ -3,6 +3,7 @@
 use super::*;
 use contracts::{transform, Mat4, IDENTITY};
 use reverser::cowl_pose;
+mod cowls;
 const X: Point = [1., 0., 0.];
 const Z: Point = [0., 0., 1.];
 const CAST: usize = 0;
@@ -14,7 +15,7 @@ const SCARLET: usize = 5;
 const OLIVE: usize = 6;
 const FOIL: usize = 7;
 const FINISH: [(u32, f32, f32); 8] = [
-    (0x969c95, 0.51, 0.45),
+    (0x969c95, 0.51, 0.55),
     (0xc7cfce, 0.28, 0.72),
     (0x323b3b, 0.67, 0.19),
     (0xc9934e, 0.39, 0.56),
@@ -42,27 +43,41 @@ fn normal(a: f64) -> Point {
 fn move_by(a: Point, axis: Point, d: f64) -> Point {
     add(a, scale(axis, d))
 }
+fn orient(b: &mut Builder, start: usize, origin: Point, a: f64, invert: bool) {
+    let (s, c) = a.sin_cos();
+    let d = if invert { -1. } else { 1. };
+    let rot = |[u, v, w]: Point| [d * u, d * c * v + s * w, -s * d * v + c * w];
+    for p in &mut b.mesh.positions[start..] {
+        *p = add(origin, rot(p.map(f64::from))).map(|n| n as f32);
+    }
+    for n in &mut b.mesh.normals[start..] {
+        *n = rot(n.map(f64::from)).map(|v| v as f32);
+    }
+}
+fn mounted(b: &mut Builder, x: f64, r: f64, a: f64, size: Point) {
+    let start = b.mesh.positions.len();
+    b.cuboid([0.; 3], size);
+    orient(b, start, surface(x, r, a), a, false);
+}
 fn merge(out: &mut Vec<Part>, prefix: &str, k: Kit, pad: Option<(f64, f64, bool)>) {
     for (i, mut b) in k.into_iter().enumerate() {
         if b.mesh.indices.is_empty() {
             continue;
         }
         if let Some((x, a, invert)) = pad {
-            let o = surface(x, 33.35, a);
-            let (s, c) = a.sin_cos();
-            let d = if invert { -1. } else { 1. };
-            let rot = |[u, v, w]: Point| [d * u, d * c * v + s * w, -s * d * v + c * w];
-            for p in &mut b.mesh.positions {
-                *p = add(o, rot(p.map(f64::from))).map(|n| n as f32);
-            }
-            for n in &mut b.mesh.normals {
-                *n = rot(n.map(f64::from)).map(|v| v as f32);
-            }
+            orient(&mut b, 0, surface(x, 33.35, a), a, invert);
         }
         for p in &mut b.mesh.positions {
             *p = into_engine(p.map(f64::from)).map(|n| n as f32);
         }
-        let (rgb, r, m) = FINISH[i];
+        let (rgb, r, m) = match (prefix, i) {
+            (p, SCARLET) if p.starts_with("fan-case/leaf/") => (0x843623, 0.73, 0.07),
+            (p, OLIVE) if p.contains("/leaf/") => (0x9bad65, 0.56, 0.25),
+            (p, FOIL) if p.starts_with("core-cowl/leaf/") => (0xc7c4b8, 0.38, 0.78),
+            ("core-cowl/case/inspection", BLUE) => (0x525366, 0.41, 0.65),
+            ("core-cowl/case/inspection", COPPER) => (0x986734, 0.51, 0.68),
+            _ => FINISH[i],
+        };
         push(out, &format!("{prefix}/{i}"), b, rgb, r, m);
     }
 }
@@ -304,6 +319,31 @@ fn reservoir(out: &mut Vec<Part>) {
     k[CHROME].cuboid([0.48, -0.12, 5.32], [3.25, 6.71, 0.65]);
     k[RUBBER].cuboid([0.48, -0.12, 5.66], [2.92, 6.12, 0.07]);
     k[COPPER].cuboid([-0.31, -0.4, 5.71], [0.61, 3.04, 0.07]);
+    k[CHROME].cuboid([-0.56, -0.4, 5.75], [0.046, 2.95, 0.014]);
+    // Legible even when inspecting the oil sight glass from a grazing angle.
+    for (label, centre) in [("FULL", 2.20), ("ADD", -2.53)] {
+        let pitch = 0.087;
+        for (column, mut bits) in label
+            .bytes()
+            .flat_map(|letter| geometry::glyph(letter).into_iter().chain([0]))
+            .enumerate()
+        {
+            let x = 0.48 + (column as f64 + 0.5 - label.len() as f64 * 3.) * pitch;
+            while bits != 0 {
+                let row = bits.trailing_zeros();
+                let run = (bits >> row).trailing_ones();
+                let high = centre + (3.5 - row as f64) * pitch;
+                let low = high - run as f64 * pitch;
+                k[CHROME].quad(
+                    [x, low, 5.715],
+                    [x + pitch, low, 5.715],
+                    [x + pitch, high, 5.715],
+                    [x, high, 5.715],
+                );
+                bits &= !(((1 << run) - 1) << row);
+            }
+        }
+    }
     for i in 0..7 {
         let w = if i % 2 == 0 { 1.38 } else { 0.54 };
         k[CHROME].cuboid(
@@ -331,6 +371,117 @@ fn reservoir(out: &mut Vec<Part>) {
     merge(out, "oil-tank", k, Some((520., PI + 0.21, true)));
 }
 
+// Ports are given as station, radius and azimuth on the installed case.
+// Keep the complete upper services on the fixed fan case as the doors open.
+fn upper_services(k: &mut Kit) {
+    for (i, x) in [504.4, 514.5].into_iter().enumerate() {
+        let f = i as f64;
+        let a = 0.70 - 0.10 * f;
+        mounted(&mut k[CHROME], x, 33.66, a, [8.5, 4., 0.38]);
+        mounted(&mut k[CAST], x, 34.43, a, [7.8, 3.55, 1.46]);
+        mounted(&mut k[FOIL], x, 35.22, a, [7.53, 3.36, 0.19]);
+        for dx in [-3.2, 3.2] {
+            k[CAST].cylinder(surface(x + dx, 32., a), surface(x + dx, 33.65, a), 0.4, 8);
+            for dy in [-1.28, 1.28] {
+                let p = move_by(surface(x + dx, 35.3, a), normal(a + FRAC_PI_2), dy);
+                k[CHROME].cylinder(p, move_by(p, normal(a), 0.12), 0.14, 6);
+            }
+        }
+        let plug = surface(x + 4.82, 34.43, a);
+        k[CHROME].frustum(move_by(plug, X, -1.), plug, 0.63, 0.51, 6);
+        let end = surface(540.3, 33.4, 0.8 + f * 0.11);
+        pipe(
+            k,
+            &[
+                plug,
+                move_by(plug, X, 1.3),
+                surface(x + 6.3, 35.17, 0.79 + f * 0.11),
+                surface(529.5 + f, 34.65, 0.81 + f * 0.11),
+                end,
+            ],
+            0.24,
+            FOIL,
+        );
+        k[CAST].cylinder(move_by(end, X, -0.21), move_by(end, X, 0.47), 0.44, 6);
+    }
+    // Two detector elements, with a common saddle but separate clips.
+    for f in [0., 1.] {
+        let x = 527. + 0.92 * f;
+        let r = 34.15 + 0.15 * f;
+        let path: Vec<_> = (0..=32)
+            .map(|i| surface(x, r, -0.03 + 3.18 * i as f64 / 32.))
+            .collect();
+        k[COPPER].tube(&path, 0.105, 6);
+        for a in [-0.03, 0.13, 0.53, 0.97, 1.41, 1.88, 2.32, 2.76, 3.06, 3.15] {
+            let p = surface(x, r, a);
+            let t = normal(a + FRAC_PI_2);
+            k[RUBBER].cylinder(move_by(p, t, -0.17), move_by(p, t, 0.17), 0.24, 8);
+            if f == 0. {
+                k[CAST].cylinder(surface(527.46, 32., a), surface(527.46, 33.8, a), 0.31, 8);
+                mounted(&mut k[CAST], 527.46, 33.85, a, [1.85, 0.53, 0.46]);
+            }
+        }
+    }
+    let bleed = [
+        [494.1, 34., 2.19],
+        [500., 35.18, 2.16],
+        [509., 35.72, 2.12],
+        [519., 35.66, 2.08],
+        [526., 35.43, 2.],
+        [535., 34.53, 1.95],
+        [540.7, 33.7, 1.9],
+    ]
+    .map(|[x, r, a]| surface(x, r, a));
+    pipe(k, &bleed, 0.89, CHROME);
+    let valve = lerp(bleed[2], bleed[3], 0.5);
+    let dir = unit(sub(bleed[3], bleed[2]));
+    k[CAST].cylinder(
+        move_by(valve, dir, -1.55),
+        move_by(valve, dir, 1.55),
+        1.30,
+        18,
+    );
+    k[CHROME].cylinder(
+        valve,
+        move_by(valve, normal(2.1 + FRAC_PI_2), 2.36),
+        0.47,
+        10,
+    );
+    mounted(&mut k[CAST], 514., 35.77, 2.167, [2.87, 1.23, 1.34]);
+    for i in [1, 4] {
+        let p = bleed[i];
+        k[CAST].cylinder(p, move_by(p, normal(p[1].atan2(p[2])), -3.6), 0.36, 8);
+    }
+    // Metering unit and the three pressure lines.
+    mounted(&mut k[CHROME], 506.8, 33.7, 0.09, [6.1, 4.52, 1.08]);
+    mounted(&mut k[CAST], 506.8, 34.68, 0.09, [5.8, 4.13, 1.45]);
+    k[CHROME].frustum(
+        surface(506.8, 35.4, 0.09),
+        surface(506.8, 36.2, 0.09),
+        1.68,
+        1.53,
+        14,
+    );
+    for f in [0., 1., 2.] {
+        let a = 0.036 + f * 0.042;
+        let q = surface(509.6, 34.85, a);
+        let tip = move_by(q, X, 0.75);
+        k[COPPER].frustum(q, tip, 0.43, 0.40, 6);
+        pipe(
+            k,
+            &[
+                tip,
+                surface(513. + f, 35.29, a),
+                surface(521. + f, 35.32, a + 0.33),
+                surface(526. + f, 35.05, a + 0.51),
+                surface(531. + f, 34.62, a + 0.55),
+                surface(540.3, 33.82, a + 0.57),
+            ],
+            0.16 + f * 0.025,
+            CHROME,
+        );
+    }
+}
 fn fan_case(out: &mut Vec<Part>) {
     let mut k = kit();
     let r = |x: f64| 31.4 + 1.4 * (PI * (x - 493.) / 51.).sin();
@@ -440,6 +591,7 @@ fn fan_case(out: &mut Vec<Part>) {
         FOIL,
     );
     k[CAST].cuboid(move_by(sav, X, -1.57), [2.45, 2.21, 2.1]);
+    upper_services(&mut k);
     merge(out, "fan-case", k, None);
     let mut e = kit();
     e[CAST].cuboid([0.; 3], [15.65, 8.42, 1.47]);
@@ -619,6 +771,100 @@ fn core_case(out: &mut Vec<Part>) {
         k[SCARLET].frustum(p, move_by(p, n, 0.31), 0.63, 0.57, 8);
         k[SCARLET].cuboid(move_by(p, n, 0.41), [1.09, 0.25, 0.21]);
     }
+    // Service feeds on the two shoulders of the compressor. The feed nuts
+    // coincide with the ends of the pipe runs at the forward frame.
+    for [a, x, rad, d] in [
+        [-0.02, 543.5, 20., 0.48],
+        [PI + 0.65, 543.5, 20., 0.48],
+        [0.42, 544.1, 20.7, 0.73],
+        [2.82, 544.1, 20.6, 0.69],
+    ] {
+        let p = surface(x, rad, a);
+        k[CHROME].cylinder(move_by(p, X, -3.7), p, d, 10);
+        k[COPPER].cylinder(move_by(p, X, -1.15), move_by(p, X, -0.43), d * 1.4, 6);
+    }
+    let valve = surface(559.65, r(559.65) + 3.02, 0.18);
+    k[CAST].frustum(
+        surface(559.65, r(559.65) - 0.2, 0.18),
+        valve,
+        1.48,
+        1.23,
+        16,
+    );
+    k[CHROME].cylinder(valve, move_by(valve, normal(0.18), 0.34), 1.51, 14);
+    for j in 0..6 {
+        let (s, c) = (TAU * j as f64 / 6.).sin_cos();
+        let q = move_by(
+            move_by(valve, X, 1.17 * c),
+            normal(0.18 + FRAC_PI_2),
+            1.17 * s,
+        );
+        k[CAST].cylinder(q, move_by(q, normal(0.18), 0.51), 0.19, 6);
+    }
+    pipe(
+        &mut k,
+        &[
+            surface(544.1, 20.7, 0.42),
+            surface(548.35, 21.15, 0.48),
+            surface(551.1, 21.57, 0.43),
+            surface(553.3, 21.6, 0.21),
+            surface(554.41, 21.1, 0.09),
+            surface(557.21, 20.55, 0.125),
+            move_by(valve, X, -0.65),
+        ],
+        0.74,
+        CAST,
+    );
+    pipe(
+        &mut k,
+        &[
+            move_by(valve, X, 0.63),
+            surface(561.38, 20.19, 0.34),
+            surface(563.12, 20.81, 0.40),
+            surface(566.52, 20.62, 0.39),
+            surface(568.33, 20.52, 0.27),
+            surface(571.76, 20.23, 0.18),
+            surface(574.05, r(574.05), 0.13),
+        ],
+        0.52,
+        CHROME,
+    );
+    mounted(&mut k[OLIVE], 559.3, 17.33, 2.86, [5.32, 3.56, 1.72]);
+    mounted(&mut k[CAST], 559.3, 18.68, 2.86, [5.03, 3.34, 1.03]);
+    pipe(
+        &mut k,
+        &[
+            surface(544.1, 20.6, 2.82),
+            surface(549.17, 20.77, 2.78),
+            surface(551.51, 20.45, 2.89),
+            surface(552.14, 20.25, 3.04),
+            surface(554.08, 19.91, 3.08),
+            surface(556.06, 19.63, 3.02),
+            surface(557.19, 18.68, 2.86),
+        ],
+        0.61,
+        CAST,
+    );
+    for (i, material) in [CHROME, COPPER, CHROME].into_iter().enumerate() {
+        let f = i as f64;
+        let a = 2.79 + 0.07 * f;
+        let x = 573.12 + 0.72 * f;
+        let end = surface(x, r(x) + 1.03, 2.44 + 0.13 * f);
+        k[CAST].cylinder(surface(x, r(x) - 0.04, 2.44 + 0.13 * f), end, 0.39, 8);
+        pipe(
+            &mut k,
+            &[
+                surface(561.49, 18.68, a),
+                surface(563.87, 19.58, a),
+                surface(565.12, 20.33, a - 0.13),
+                surface(568.94, 20.12, a - 0.18),
+                surface(570.93, 19.82, a - 0.13),
+                end,
+            ],
+            0.21 + 0.04 * f,
+            material,
+        );
+    }
     merge(out, "core-cowl/case", k, None);
 }
 
@@ -633,132 +879,6 @@ fn wall(side: Side, core: bool, x: f64, a: f64, inset: f64) -> Point {
     };
     move_by(inches(p), normal(a), -inset)
 }
-fn strut_pins(side: Side, lateral: f64, core: bool) -> [Point; 2] {
-    let angle = |v: f64| if lateral > 0. { v } else { PI - v };
-    if core {
-        [
-            surface(546., 22.65, angle(-1.08)),
-            wall(side, true, 582., angle(-0.83), 0.68),
-        ]
-    } else {
-        [
-            [530., 10., lateral * 31.3],
-            wall(side, false, 530., angle(-0.05), 1.18),
-        ]
-    }
-}
-fn lining(out: &mut Vec<Part>, side: Side, lateral: f64, core: bool) {
-    let mut k = kit();
-    let (prefix, kind, first, last, shoulder, depth) = if core {
-        ("core-cowl", "core", 544.36, 588.84, PI / 3., 0.16)
-    } else {
-        (
-            "fan-case",
-            "fan",
-            493.07,
-            543.93,
-            68f64.to_radians() - 0.0015,
-            0.55,
-        )
-    };
-    let (a, z) = if lateral > 0. {
-        (-FRAC_PI_2, shoulder)
-    } else {
-        (PI - shoulder, 1.5 * PI)
-    };
-    let skin = |u: f64, v: f64, d: f64| wall(side, core, mix(first, last, u), mix(a, z, v), d);
-    grid(&mut k[OLIVE], 10, 36, true, false, |j, v| {
-        skin(j as f64 / 10., v, depth)
-    });
-    if !core {
-        for u in [0., 1.] {
-            grid(&mut k[CAST], 1, 36, u > 0., false, |j, v| {
-                skin(u, v, depth * j as f64)
-            });
-            grid(&mut k[CAST], 10, 1, u == 0., false, |j, v| {
-                skin(j as f64 / 10., u, depth * v)
-            });
-        }
-    }
-    // Segmented foil/acoustic pads, hooped frames and longitudinal rails.
-    for i in 0..4 {
-        for j in 0..3 {
-            let m = if core && (i + j) % 2 == 0 { CAST } else { FOIL };
-            grid(&mut k[m], 3, 12, true, false, |row, t| {
-                let s = row as f64 / 3.;
-                skin(
-                    (i as f64 + 0.062 + 0.876 * s) / 4.,
-                    (j as f64 + 0.048 + 0.904 * t) / 3.,
-                    depth + 0.12 + 0.063 * (PI * t).sin() * (PI * s).sin(),
-                )
-            });
-        }
-    }
-    for u in [0.014, 0.25, 0.50, 0.75, 0.986] {
-        let arc: Vec<_> = (0..=24)
-            .map(|j| skin(u, 0.008 + 0.984 * j as f64 / 24., depth + 0.12))
-            .collect();
-        k[OLIVE].tube(&arc, 0.24, 6);
-        for j in (2..23).step_by(4) {
-            let q = skin(u, 0.008 + 0.984 * j as f64 / 24., depth + 0.42);
-            k[CHROME].cylinder(arc[j], q, 0.18, 6);
-        }
-    }
-    for t in [0.012, 1. / 3., 2. / 3., 0.988] {
-        let rail: Vec<_> = (0..=12)
-            .map(|j| skin(0.014 + 0.972 * j as f64 / 12., t, depth + 0.11))
-            .collect();
-        k[OLIVE].tube(&rail, 0.2, 6);
-    }
-    for u in [0.09, 0.37, 0.64, 0.91] {
-        let low = if lateral > 0. { 0.024 } else { 0.976 };
-        let p = skin(u, low, depth + 0.32);
-        let h = skin(u, 1. - low, depth + 0.27);
-        k[CAST].cuboid(p, [2.71, 0.47, 1.46]);
-        k[CHROME].cylinder(move_by(p, X, -0.55), move_by(p, X, 1.16), 0.36, 8);
-        k[CAST].cylinder(move_by(h, X, -1.53), move_by(h, X, 1.53), 0.35, 10);
-        k[CHROME].cylinder(move_by(h, X, -1.81), move_by(h, X, 1.81), 0.18, 8);
-    }
-    if core {
-        let v = if lateral > 0. { 0.75 } else { 0.25 };
-        let cylinder = |u| skin(u, v, depth + 0.53);
-        k[CAST].cylinder(cylinder(0.07), cylinder(0.55), 0.49, 12);
-        k[CHROME].cylinder(cylinder(0.55), cylinder(0.9), 0.33, 12);
-        for u in [0.07, 0.89] {
-            k[CAST].cylinder(cylinder(u), cylinder(u + 0.02), 0.64, 10);
-        }
-    }
-    let [foot, tip] = strut_pins(side, lateral, core);
-    let mut fixed = kit();
-    for (b, p) in [(&mut fixed, foot), (&mut k, tip)] {
-        b[CHROME].cylinder(move_by(p, X, -0.85), move_by(p, X, 0.85), 0.22, 10);
-        for d in [-0.57, 0.57] {
-            let q = move_by(p, X, d);
-            b[CAST].cylinder(move_by(q, X, -0.12), move_by(q, X, 0.12), 0.49, 10);
-        }
-    }
-    let attachment = if core {
-        scale([0., foot[1], foot[2]], 0.77)
-    } else {
-        [0., foot[1], lateral * 30.9]
-    };
-    fixed[CAST].cylinder(foot, [foot[0], attachment[1], attachment[2]], 0.42, 10);
-    merge(out, &format!("{prefix}/lugs/{lateral}"), fixed, None);
-    merge(out, &format!("{prefix}/leaf/{lateral}"), k, None);
-    for (suffix, r, m) in [("tube", 0.37, RUBBER), ("rod", 0.245, CHROME)] {
-        let mut b = Builder::new();
-        b.cylinder([0.; 3], [0., 1., 0.], r * INCH, 12);
-        let (rgb, rough, metal) = FINISH[m];
-        push(
-            out,
-            &format!("hold-open-strut/{kind}/{lateral}/{suffix}"),
-            b,
-            rgb,
-            rough,
-            metal,
-        );
-    }
-}
 fn segment(from: Point, to: Point) -> Mat4 {
     let d = sub(to, from);
     let z = unit(cross(X, d));
@@ -770,15 +890,26 @@ fn segment(from: Point, to: Point) -> Mat4 {
     .map(|n| n as f32)
 }
 pub fn build(side: Side) -> Vec<Part> {
+    assemble(side, false)
+}
+/// Complete lazy kit for the viewer. No part of this kit is needed for
+/// normal flight, the reverser stroke, or the sectioned engine.
+pub fn build_inspection(side: Side) -> Vec<Part> {
+    assemble(side, true)
+}
+fn assemble(side: Side, inspection: bool) -> Vec<Part> {
     let mut out = vec![];
     fan_case(&mut out);
     gearbox(&mut out);
     generator(&mut out);
     reservoir(&mut out);
     core_case(&mut out);
+    if inspection {
+        cowls::case_details(&mut out, side);
+    }
     for core in [false, true] {
         for lat in [1., -1.] {
-            lining(&mut out, side, lat, core);
+            cowls::lining(&mut out, side, lat, core, inspection);
         }
     }
     actuate(&mut out, side, 0., 0.);
@@ -786,12 +917,21 @@ pub fn build(side: Side) -> Vec<Part> {
 }
 pub fn actuate(parts: &mut [Part], side: Side, fan: f64, core: f64) {
     let transforms = [false, true].map(|is_core| {
+        let travel = if is_core { core } else { fan };
         [1., -1.].map(|lat| {
-            let c = cowl_pose(side, lat, is_core, if is_core { core } else { fan });
-            let [foot, tip] = strut_pins(side, lat, is_core).map(into_engine);
-            let moving = transform(c, tip);
-            let mid = lerp(foot, moving, 0.54);
-            [c, segment(foot, mid), segment(mid, moving)]
+            let c = cowl_pose(side, lat, is_core, travel);
+            let aft = cowls::stay_pose(side, lat, is_core, false, c);
+            let forward = if is_core {
+                aft
+            } else {
+                cowls::stay_pose(side, lat, false, true, c)
+            };
+            let handles = if lat > 0. {
+                cowls::handle_poses(side, is_core, travel, c)
+            } else {
+                [IDENTITY; 4]
+            };
+            (c, [aft, forward], handles)
         })
     });
     for p in parts {
@@ -799,13 +939,27 @@ pub fn actuate(parts: &mut [Part], side: Side, fan: f64, core: f64) {
         let c =
             usize::from(id.starts_with("core-cowl/") || id.starts_with("hold-open-strut/core/"));
         let s = usize::from(id.contains("/-1/"));
+        let (leaf, stays, handles) = &transforms[c][s];
         p.model = if id.contains("/leaf/") {
-            transforms[c][s][0]
+            *leaf
         } else if id.starts_with("hold-open-strut/") {
-            transforms[c][s][1 + usize::from(id.ends_with("/rod"))]
+            let segment = match id.rsplit('/').next() {
+                Some("rod") => 1,
+                Some("collar") => 2,
+                Some("band") => 3,
+                _ => 0,
+            };
+            stays[usize::from(id.contains("/fore/"))][segment]
+        } else if let Some((_, tag)) = id.split_once("/latch/") {
+            tag.as_bytes()
+                .first()
+                .and_then(|b| b.checked_sub(b'0'))
+                .and_then(|slot| handles.get(slot as usize))
+                .copied()
+                .unwrap_or(IDENTITY)
         } else {
             IDENTITY
-        };
+        }
     }
 }
 pub fn visible(id: &str, fan: f64, core: f64) -> bool {
@@ -815,9 +969,46 @@ pub fn visible(id: &str, fan: f64, core: f64) -> bool {
         fan > 0.
     }
 }
+/// The inspection case occupies the compressor and combustor bay. The study
+/// case, its internal rows and bands extend beyond that case at several stations.
+/// Keep the inlet, fan, shafts, rear turbine and exhaust in the installed pose.
+pub fn study_visible(id: &str, core: f64) -> bool {
+    core == 0.
+        || !(id.starts_with("casing/core-")
+            || id.starts_with("casing/combustor-")
+            || matches!(id, "high/hpc" | "casing/stators"))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_cowls_exposes_one_core_case_at_a_time() {
+        let parts = build(Side::Left);
+        let study = crate::build(Side::Left, true);
+        for (fan, core) in [(1., 0.), (0., 0.2), (0., 1.), (0., 0.), (1., 0.)] {
+            for (prefix, expected) in [
+                ("core-cowl/case/", core > 0.),
+                ("core-cowl/leaf/", core > 0.),
+                ("fan-case/", fan > 0.),
+                ("agb/", fan > 0.),
+            ] {
+                assert_eq!(
+                    parts
+                        .iter()
+                        .any(|p| p.id.starts_with(prefix) && visible(&p.id, fan, core)),
+                    expected
+                );
+            }
+            for id in ["casing/core-case", "casing/stators", "high/hpc"] {
+                assert!(study.iter().any(|p| p.id == id));
+                assert_eq!(study_visible(id, core), core == 0.);
+            }
+            for id in ["rotor/fan", "rotor/lpt", "core/exhaust-plug"] {
+                assert!(study_visible(id, core));
+            }
+        }
+    }
+
     #[test]
     fn both_hands_and_pins() {
         for side in [Side::Left, Side::Right] {
@@ -848,7 +1039,7 @@ mod tests {
                             let id = format!("hold-open-strut/{prefix}/{lat}/{part}");
                             transform(parts.iter().find(|q| q.id == id).unwrap().model, pt)
                         };
-                        let [a, b] = strut_pins(side, lat, core).map(into_engine);
+                        let [a, b] = cowls::pins(side, lat, core, false).map(into_engine);
                         let m = cowl_pose(side, lat, core, p);
                         let end = [0., 1., 0.];
                         assert!(length(sub(pin("tube", [0.; 3]), a)) < 1e-6);

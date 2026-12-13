@@ -1,4 +1,8 @@
 use crate::camera::Camera;
+#[cfg(all(feature = "aircraft", target_arch = "wasm32"))]
+mod bays;
+#[cfg(feature = "aircraft")]
+mod contact;
 mod recover;
 mod settle;
 pub use recover::{context_lost, context_restored};
@@ -39,7 +43,7 @@ struct Assembly {
     scene: scene::Scene,
     parts: Vec<Part>,
     template: Vec<Draw>,
-    latched: Vec<Draw>,
+    latched: Vec<(Draw, bool, bool)>,
     engine: Option<Side>,
     install: Mat4,
     detailed: bool,
@@ -53,9 +57,41 @@ impl Assembly {
         standalone: bool,
         detailed: bool,
     ) -> Result<Self, String> {
+        #[cfg(feature = "aircraft")]
+        let parts = if let Some(side) = engine.filter(|_| !standalone) {
+            service::engine_hatches(parts, side)
+        } else {
+            parts
+        };
+        Self::upload_group(renderer, parts, engine, standalone, detailed, Group::Base)
+    }
+    fn upload_group(
+        renderer: &mut Renderer,
+        parts: Vec<Part>,
+        engine: Option<Side>,
+        standalone: bool,
+        detailed: bool,
+        group: Group,
+    ) -> Result<Self, String> {
+        #[cfg(feature = "aircraft")]
+        let shade = if matches!(group, Group::Interior(_)) {
+            contact::Occlusion::build(&parts)
+        } else {
+            None
+        };
         let mut template: Vec<Draw> = Vec::with_capacity(parts.len());
         for p in &parts {
-            let key = match renderer.upload(&p.mesh) {
+            #[cfg(feature = "aircraft")]
+            let tint = shade.as_ref().map_or_else(Vec::new, |a| a.colors(p));
+            #[cfg(not(feature = "aircraft"))]
+            let tint = Vec::new();
+            let key = match renderer.upload_streams(
+                &p.mesh,
+                &tint,
+                &[],
+                gfx::Primitive::Triangles,
+                false,
+            ) {
                 Ok(key) => key,
                 Err(e) => {
                     for d in template {
@@ -65,6 +101,26 @@ impl Assembly {
                 }
             };
             let mut d = Draw::from_part(key, p);
+            if matches!(
+                p.id.as_str(),
+                "wheel-well-liner" | "gear/wells/frame/primer"
+            ) {
+                d.material.shading = gfx::Shading::WellPrimer;
+            } else if p.id.starts_with("gear/wells/")
+                || p.id.contains("/brace-")
+                || p.id.contains("/drag-")
+            {
+                d.material.shading = if p.id.ends_with("braid") {
+                    gfx::Shading::Woven
+                } else if d.material.metalness >= 0.48 {
+                    gfx::Shading::Brushed
+                } else {
+                    gfx::Shading::Moulded
+                };
+            }
+            if p.id.starts_with("wing-mark/") {
+                d.cast_shadow = false;
+            }
             if p.id == "ground" {
                 d.material = gfx::Material::shadow_ground();
                 d.cast_shadow = false
@@ -82,6 +138,7 @@ impl Assembly {
                             | "casing/stators"
                             | "casing/fan-outlet-guides"
                             | "casing/inlet-liner"
+                            | "casing/bypass-fwd"
                             | "casing/inlet-aft-bulkhead"
                             | "casing/nozzle-liner"
                             | "casing/primary-nozzle"
@@ -106,6 +163,10 @@ impl Assembly {
                     || p.id.contains("frames")
                     || p.id.starts_with("wing-etch/"));
             }
+            // A change in batching must not change which side of the sheet is rendered.
+            if crate::closed::member(&p.id) {
+                d.material.face = gfx::Face::Both;
+            }
             template.push(d);
         }
         let install = match engine {
@@ -122,8 +183,36 @@ impl Assembly {
             install,
             detailed,
             latched,
-            group: Group::Base,
+            group,
         })
+    }
+    // Classify on mount, outside the per-frame draw loop. Never replace
+    // atlas, transparent pane or emissive signal materials.
+    fn inspection_finishes(&mut self) {
+        for (part, draw) in self.parts.iter().zip(&mut self.template) {
+            let m = &mut draw.material;
+            if m.transparent || part.id.ends_with("/stencil") || part.id.ends_with("/placards") {
+                continue;
+            }
+            m.shading = if part.id.ends_with("/primer")
+                || part.id.ends_with("/zinc")
+                || part.id.ends_with("/back-rib")
+            {
+                gfx::Shading::WellPrimer
+            } else if part.id.contains("foil")
+                || part.id.contains("blanket")
+                || part.id.contains("insulation")
+                || (part.id.starts_with("core-cowl/leaf/") && part.id.ends_with("/7"))
+            {
+                gfx::Shading::Insulated
+            } else if m.metalness >= 0.5 {
+                gfx::Shading::Brushed
+            } else if m.roughness >= 0.8 && !part.id.contains("rubber") {
+                gfx::Shading::Woven
+            } else {
+                gfx::Shading::Moulded
+            };
+        }
     }
     fn selected(&self, cut: Option<Side>, standalone: bool) -> bool {
         self.group == Group::Accessories
@@ -132,30 +221,82 @@ impl Assembly {
             || self.detailed == (self.engine == cut)
     }
 }
-#[cfg(feature = "aircraft")]
-fn finish(id: &str) -> Option<paint::Finish> {
+fn finish(id: &str, accessories: bool) -> Option<paint::Finish> {
     use paint::Finish::*;
     let suffix = id.rsplit('/').next()?;
+    // Accessory kits share the eight draw classes in powerplant::accessories.
+    // Restrict numeric keys to the kit, never rotor stages or section caps.
+    if accessories {
+        return match suffix {
+            "0" => Some(Cast),
+            "1" | "3" => Some(Brushed),
+            "2" => Some(Conduit),
+            "4" | "5" => Some(Anodized),
+            "6" => Some(Primer),
+            "7" => Some(Foil),
+            _ => None,
+        };
+    }
+    if id.contains("/brake-wear-pin/") {
+        return Some(Brushed);
+    }
     match suffix {
-        "tire" | "wheel-chocks" | "safety-base" => Some(Ribbed),
+        "tire" | "rubber" | "wheel-chocks" | "safety-base" => Some(Ribbed),
         "carbon" => Some(Carbon),
         "brake-hose" | "braid" => Some(Braid),
-        "alloy" | "cast" => Some(Cast),
-        "piston" | "steel" | "hardware" | "brushed" => Some(Brushed),
-        "pitot-cover" | "downlock-pin" => Some(Canvas),
+        "alloy" | "cast" | "gear-control" => Some(Cast),
+        "piston"
+        | "steel"
+        | "hardware"
+        | "brushed"
+        | "rolled-lip"
+        | "hydraulic-lines"
+        | "hydraulic-reservoir"
+        | "wheel-well-ribs"
+        | "brake-guide"
+        | "metal"
+        | "downlock-pin"
+        | "steering-bypass-pin" => Some(Brushed),
+        "pitot-cover" => Some(Canvas),
+        "cloth" => Some(Streamer),
         "safety-reflector" => Some(Prism),
         "foil" => Some(Foil),
-        "conduit" => Some(Conduit),
-        "primer" => Some(Primer),
+        "conduit" | "wheel-well-hoses" => Some(Conduit),
+        "primer" | "wheel-well-liner" => Some(Primer),
         "anodized" => Some(Anodized),
         _ => None,
     }
+}
+#[test]
+fn merged_accessories_keep_materials() {
+    for side in [Side::Left, Side::Right] {
+        let mut found = std::collections::BTreeSet::new();
+        for p in powerplant::accessories::build(side) {
+            if let Some(surface) = finish(&p.id, true) {
+                found.insert(surface);
+            }
+        }
+        for style in [
+            paint::Finish::Cast,
+            paint::Finish::Brushed,
+            paint::Finish::Primer,
+            paint::Finish::Foil,
+            paint::Finish::Anodized,
+            paint::Finish::Conduit,
+        ] {
+            assert!(found.contains(&style), "{side:?} missing {style:?}");
+        }
+    }
+    assert!(finish("section-cap/0", false).is_none());
 }
 pub(crate) use mechanisms::Ramp;
 use mechanisms::{Interlock, Mode};
 struct Runtime {
     renderer: Renderer,
     camera: Camera,
+    // Camera, UI and gestures stay in native pixels. Only the final
+    // viewport and GPU detail policy use this larger drawing buffer.
+    supersampled: Option<[u32; 2]>,
     standalone: bool,
     models: Vec<Assembly>,
     draws: Vec<Draw>,
@@ -175,7 +316,6 @@ struct Runtime {
     deck: bool,
     #[cfg(feature = "aircraft")]
     outline: outline::Outline,
-    #[cfg(feature = "aircraft")]
     finish: paint::FinishLibrary,
     #[cfg(feature = "aircraft")]
     axes: [f64; 3],
@@ -184,7 +324,7 @@ struct Runtime {
     cut: Option<Side>,
     interlock: Interlock,
     quad: u8,
-    streams: Option<flow::Presentation>,
+    streams: Option<(flow::Presentation, Option<flow::Presentation>)>,
     flow_key: Option<(Side, u8, bool, bool)>,
     show_flow: bool,
     ground: bool,
@@ -202,6 +342,7 @@ struct Runtime {
     lesson: training::Lesson,
     #[cfg(feature = "aircraft")]
     walk_press: Option<[f32; 3]>,
+    scrub: (u32, u32),
     #[cfg(feature = "aircraft")]
     doors: crate::doors::Doors,
     #[cfg(feature = "aircraft")]
@@ -215,7 +356,9 @@ struct Runtime {
     #[cfg(feature = "aircraft")]
     safety: bool,
     #[cfg(feature = "aircraft")]
-    panels: [Ramp; 12],
+    pending_bays: u128,
+    #[cfg(feature = "aircraft")]
+    panels: [Ramp; service::PANELS.len()],
     #[cfg(feature = "aircraft")]
     placards: Option<gfx::TextureId>,
     #[cfg(feature = "aircraft")]
@@ -234,15 +377,19 @@ impl Runtime {
             atlas.init_profile(&mut renderer, airframe::height)?;
             atlas.set(paint::Livery::Peacock, &mut renderer);
             let mut body = airframe::build(&[]);
+            cabin::fit_doors(&mut body);
             walk.set_profile(airframe::height);
+            let undercarriage = gear::build_with_body(&body);
             for part in &mut body {
                 cabin::cut_window(part);
-                if part.id.starts_with("body/") || part.id.starts_with("wing/") {
+                if part.id.starts_with("wing/") {
+                    gear::cut_wing_wells(&mut part.mesh);
+                } else if part.id.starts_with("body/") {
                     gear::cut_wells(&mut part.mesh, true);
                 }
             }
             service::cut_host(&mut body);
-            body.extend(gear::build_with_body(&body));
+            body.extend(undercarriage);
             body.extend(cabin::frames());
             let mut ground = geometry::Builder::new();
             let floor = |x: f64, z| [x, -(x + 0.0381) * 10.05 / 614. - 0.004, z];
@@ -286,6 +433,7 @@ impl Runtime {
         Ok(Self {
             renderer,
             camera: Camera::new(w, h, standalone),
+            supersampled: None,
             standalone,
             models,
             draws: Vec::new(),
@@ -308,7 +456,6 @@ impl Runtime {
             axes: [0.; 3],
             #[cfg(feature = "aircraft")]
             lights: false,
-            #[cfg(feature = "aircraft")]
             finish: paint::FinishLibrary::default(),
             revision: 0,
             cut: standalone.then_some(Side::Left),
@@ -328,7 +475,9 @@ impl Runtime {
             #[cfg(feature = "aircraft")]
             safety: false,
             #[cfg(feature = "aircraft")]
-            panels: [Ramp::default(); 12],
+            pending_bays: 0,
+            #[cfg(feature = "aircraft")]
+            panels: [Ramp::default(); service::PANELS.len()],
             #[cfg(feature = "aircraft")]
             placards: None,
             #[cfg(feature = "aircraft")]
@@ -346,6 +495,7 @@ impl Runtime {
             lesson: training::Lesson::default(),
             #[cfg(feature = "aircraft")]
             walk_press: None,
+            scrub: (0, 101),
             #[cfg(feature = "aircraft")]
             doors: crate::doors::Doors::default(),
             #[cfg(feature = "aircraft")]
@@ -362,19 +512,23 @@ impl Runtime {
             {
                 continue;
             }
-            let mut m = Assembly::upload(
+            let mut m = Assembly::upload_group(
                 &mut self.renderer,
-                powerplant::accessories::build(side),
+                powerplant::accessories::build_inspection(side),
                 Some(side),
                 self.standalone,
                 false,
+                Group::Accessories,
             )?;
-            m.group = Group::Accessories;
+            m.inspection_finishes();
             self.models.push(m);
         }
         Ok(())
     }
     fn select(&mut self, side: Side) -> Result<(), String> {
+        self.select_travel(0);
+        #[cfg(feature = "aircraft")]
+        self.latch_hatches();
         if self.cut == Some(side) && self.interlock.wanted == Mode::Section {
             self.interlock.request(Mode::Closed);
             return Ok(());
@@ -423,6 +577,16 @@ impl Runtime {
         let parts = if i == 0 {
             service::radar::build()
         } else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                let Some(bytes) = host::bay(i - 11) else {
+                    self.pending_bays |= 1 << (i - 11);
+                    return Ok(());
+                };
+                self.pending_bays &= !(1 << (i - 11));
+                bays::decode(&bytes).ok_or("invalid bay mesh packet")?
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             service::PANELS[i - 11].interior()
         };
         self.mount_parts(group, parts)
@@ -445,8 +609,10 @@ impl Runtime {
                 gfx::TextureOptions::default(),
             )?);
         }
-        let mut m = Assembly::upload(&mut self.renderer, parts, None, false, true)?;
-        m.group = group;
+        let mut m = Assembly::upload_group(&mut self.renderer, parts, None, false, true, group)?;
+        if matches!(group, Group::Interior(_)) {
+            m.inspection_finishes();
+        }
         self.models.push(m);
         Ok(())
     }
@@ -469,7 +635,9 @@ impl Runtime {
             return Ok(());
         }
         self.ensure(i)?;
+        self.camera.fov = 32.;
         self.doors.toggle(i, &mut self.camera);
+        self.select_travel(20 + i as u32);
         self.revision += 1;
         Ok(())
     }
@@ -479,10 +647,98 @@ impl Runtime {
             host::status("请先断开地面管线。");
             return Ok(());
         }
+        let panel = service::PANELS[i];
+        if panel.engine()
+            && (self.interlock.active != Mode::Closed || self.interlock.wanted != Mode::Closed)
+        {
+            self.interlock.request(Mode::Closed);
+            host::status("请待整罩合拢后再开检修门。");
+            return Ok(());
+        }
         self.ensure(11 + i)?;
         self.panels[i].toggle();
+        self.select_travel(service::action(i));
         let (p, r, yaw, pitch) = service::PANELS[i].focus();
+        self.camera.fov = 32.;
         self.camera.set(p.map(|v| v as f32), r, yaw, pitch);
+        self.revision += 1;
+        Ok(())
+    }
+    fn select_travel(&mut self, action: u32) {
+        self.scrub = (action, 101);
+        host::dom("#travel-inspector", "anchor", &action.to_string());
+    }
+    fn travel_readout(&mut self) {
+        let p = match self.scrub.0 {
+            #[cfg(feature = "aircraft")]
+            a @ 20..=30 => self.doors.motion[(a - 20) as usize].position,
+            #[cfg(feature = "aircraft")]
+            a @ (70..=81 | 401..=459) => self.panels[service::index(a)].position,
+            13 if self.interlock.active == Mode::Fan => self.interlock.travel.position,
+            43 if self.interlock.active == Mode::Core => self.interlock.travel.position,
+            13 | 43 => 0.,
+            _ => return,
+        };
+        let percent = (p * 100.).round() as u32;
+        if percent != self.scrub.1 {
+            self.scrub.1 = percent;
+            let (input, out) = if self.scrub.0 == 78 {
+                ("#outflow-opening", "#outflow-percent")
+            } else {
+                ("#travel-input", "#travel-percent")
+            };
+            host::dom(input, "value", &percent.to_string());
+            host::dom(out, "text", &format!("{percent}%"));
+        }
+    }
+    fn seek_travel(&mut self, percent: f32) -> Result<(), String> {
+        let t = (percent as f64 / 100.).clamp(0., 1.);
+        self.scrub.1 = 101;
+        let target = match self.scrub.0 {
+            a @ (13 | 43) => {
+                let mode = if a == 13 { Mode::Fan } else { Mode::Core };
+                if !matches!(self.interlock.active, Mode::Closed) && self.interlock.active != mode {
+                    host::status("请等上一个机构收回后再调节开度。");
+                    return Ok(());
+                }
+                self.ensure_accessories()?;
+                self.interlock.request(mode);
+                if t == 0. {
+                    self.interlock.request(Mode::Closed);
+                }
+                &mut self.interlock.travel
+            }
+            #[cfg(feature = "aircraft")]
+            a @ (20..=30 | 70..=81 | 401..=459) => {
+                let k = if a < 70 {
+                    a - 20
+                } else {
+                    service::index(a) as u32 + 11
+                } as usize;
+                let id = match k {
+                    0 => "radome",
+                    1..=10 => airframe::DOORS[k - 1].0,
+                    _ => service::PANELS[k - 11].id,
+                };
+                if self.stand.occupied(id) {
+                    host::status("请先断开管线或撤离靠接车辆。");
+                    return Ok(());
+                }
+                if t > 0. {
+                    self.ensure(k)?;
+                }
+                if k < 11 {
+                    &mut self.doors.motion[k]
+                } else {
+                    &mut self.panels[k - 11]
+                }
+            }
+            _ => return Ok(()),
+        };
+        *target = Ramp {
+            position: t,
+            target: t,
+        };
         self.revision += 1;
         Ok(())
     }
@@ -509,7 +765,6 @@ impl Runtime {
         set(14, self.interlock.wanted == Mode::Reverse);
         set(16, self.spoilers.target != 0.);
         set(43, self.interlock.wanted == Mode::Core);
-        set(62, self.ground);
         set(63, self.show_flow);
         #[cfg(feature = "aircraft")]
         {
@@ -517,7 +772,7 @@ impl Runtime {
                 set(20 + i, r.target != 0.)
             }
             for (i, r) in self.panels.iter().enumerate() {
-                set(70 + i, r.target != 0.)
+                set(service::action(i) as usize, r.target != 0.)
             }
             set(41, self.gear.target != 0.);
             set(42, self.safety);
@@ -526,18 +781,68 @@ impl Runtime {
         }
     }
     fn command(&mut self, action: u32, v: f32) -> Result<(), String> {
+        if action == 98 {
+            return self.seek_travel(v);
+        }
+        if matches!(action, 10 | 11 | 14 | 91 | 93) {
+            self.select_travel(0);
+        }
         #[cfg(feature = "aircraft")]
         {
+            if matches!(action, 10 | 11 | 13 | 14 | 43 | 91) {
+                self.latch_hatches();
+            }
             self.outline.focus(action);
-            if matches!(action,1|10|11|13|14|20..=30|43|44|70..=81|90|91|97) {
+            if matches!(action,1|10|11|13|14|20..=30|43|44|70..=81|401..=459|90|91|97) {
                 self.controls.split.target = 0.;
             }
-            if self.camera.fov == 80. && matches!(action,1|13|14|20..=43|70..=81|90|91|180..=193) {
+            if self.camera.fov == 80.
+                && matches!(action,1|13|14|20..=43|70..=81|401..=459|90|91|180..=193)
+            {
                 self.camera.fov = 32.;
+                if matches!(action, 13 | 43 | 14) {
+                    if let Some(side) = self.cut {
+                        self.camera.engine(side);
+                    }
+                }
             }
         }
         if matches!(action, 13 | 43) || (action == 91 && v == 3.) {
             self.ensure_accessories()?;
+            if matches!(action, 13 | 43) {
+                self.select_travel(action);
+                host::status(if action == 43 {
+                    "检视核心机 · 先开风扇包皮，再开反推罩"
+                } else {
+                    "检视风扇附件舱"
+                });
+            }
+            if !self.standalone && matches!(action, 13 | 43) {
+                let side = self.cut.unwrap_or(if self.camera.eye()[2] >= 0. {
+                    Side::Left
+                } else {
+                    Side::Right
+                });
+                let s = if side == Side::Left { 1. } else { -1. };
+                self.camera.fov = 40.;
+                let x = if action == 43 { 573. } else { 520. };
+                let station = contracts::world([x, 754., 201. * s]).map(|a| a as f32);
+                let aspect = self.camera.width as f32 / self.camera.height.max(1) as f32;
+                self.camera.set(
+                    station,
+                    (if action == 43 { 4.20 } else { 4.12 }) * (1.21 / aspect).max(1.),
+                    (if action == 43 { 0.15_f32 } else { -0.48_f32 }).atan2(s as f32),
+                    -0.385,
+                );
+            }
+            if self.standalone && matches!(action, 13 | 43) {
+                self.camera.home(true);
+                self.camera.radius *= 1.10;
+                self.camera.pitch = if action == 43 { -0.426 } else { -0.37 };
+                if action == 43 {
+                    self.camera.yaw = -0.12;
+                }
+            }
         }
         match action {
             1 => self.camera.home(self.standalone),
@@ -653,7 +958,7 @@ impl Runtime {
             #[cfg(feature = "aircraft")]
             42 => self.toggle_props()?,
             #[cfg(feature = "aircraft")]
-            70..=81 => self.toggle_panel((action - 70) as usize)?,
+            70..=81 | 401..=459 => self.toggle_panel(service::index(action))?,
             #[cfg(feature = "aircraft")]
             40 => self.atlas.set(
                 match v as u32 {
@@ -692,6 +997,17 @@ impl Runtime {
         }
     }
     fn input(&mut self, k: u32, a: f32, b: f32, c: f32, d: f32) -> Result<(), String> {
+        if k == 14 {
+            let enabled = a != 0.;
+            if enabled != self.supersampled.is_some() {
+                self.renderer.reset_shadows();
+                self.finish.set_extreme(enabled, &mut self.renderer);
+                #[cfg(feature = "aircraft")]
+                self.atlas.set_extreme(enabled, &mut self.renderer);
+            }
+            self.supersampled = enabled.then_some([(b as u32).max(1), (c as u32).max(1)]);
+            return Ok(());
+        }
         if k == 13 {
             self.reduced = a != 0.;
             if self.reduced {
@@ -712,6 +1028,10 @@ impl Runtime {
                 self.deck = false;
             }
             if self.lesson.input(k, a, b, c, d, &mut self.walk) {
+                if a == 210. && b == 38. && self.doors.motion[4].target == 0. {
+                    self.toggle_door(4)?;
+                    self.sync();
+                }
                 if a == 210. && b == 5. {
                     if !self.models.iter().any(|m| m.group == Group::Deck) {
                         let mut model = Assembly::upload(
@@ -739,17 +1059,22 @@ impl Runtime {
                     }
                     self.deck = true;
                 }
-                if let Some((at, r, y, p)) = self.lesson.take_view() {
+                if let Some((at, r, y, p, fov, lens)) = self
+                    .lesson
+                    .take_view(self.camera.width as f32 / self.camera.height as f32)
+                {
                     self.camera.set(at, r, y, p);
+                    self.camera.fov = fov;
+                    self.camera.lens = lens;
                 }
                 if self.deck && a == 210. {
                     self.camera.set(
-                        contracts::world([17., 841., 8.]).map(|v| v as f32),
-                        0.636,
-                        1.525,
-                        0.496,
+                        contracts::world([16., 837., 0.]).map(|v| v as f32),
+                        0.90,
+                        std::f32::consts::FRAC_PI_2,
+                        0.39,
                     );
-                    self.camera.fov = 64.;
+                    self.camera.fov = 83.;
                 }
                 if self.lesson.quiz() && !self.models.iter().any(|m| m.group == Group::Safety) {
                     self.toggle_props()?;
@@ -836,6 +1161,11 @@ impl Runtime {
             #[cfg(feature = "aircraft")]
             {
                 let id = part_id;
+                if let Some(k) = service::engine_index(id) {
+                    self.command(service::action(k), 0.)?;
+                    self.sync();
+                    return Ok(());
+                }
                 if let Some(n) = id
                     .strip_prefix("pressure-refuel/switch-")
                     .and_then(|s| s.parse::<u32>().ok())
@@ -870,7 +1200,7 @@ impl Runtime {
                         .iter()
                         .position(|p| id.split('/').next() == Some(p.id))
                     {
-                        self.command(70 + n as u32, 0.)?;
+                        self.command(service::action(n), 0.)?;
                     }
                 }
                 #[cfg(not(feature = "aircraft"))]
@@ -903,15 +1233,33 @@ impl Runtime {
         let elapsed = dt;
         let dt = if self.reduced { 3. } else { elapsed };
         let previous = self.interlock.travel.position;
+        let reversing = self.interlock.active == Mode::Reverse;
         let mechanical =
             self.interlock.tick(dt) | self.flaps.tick(dt, 1.4) | self.spoilers.tick(dt, 0.5);
+        if reversing && self.interlock.active != Mode::Reverse {
+            self.sync_flow();
+        }
         #[cfg(feature = "aircraft")]
         let mechanical = {
             let mut active = mechanical
                 | self.controls.split.tick(dt, 0.85)
                 | self.doors.tick(dt)
                 | self.gear.tick(dt, 2.1);
-            for r in &mut self.panels {
+            let mut pending = self.pending_bays;
+            while pending != 0 {
+                let i = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
+                if self.panels[i].target > 0. {
+                    self.ensure(i + 11)?;
+                } else {
+                    self.pending_bays &= !(1 << i);
+                }
+            }
+            for (i, r) in self.panels.iter_mut().enumerate() {
+                if self.pending_bays & (1 << i) != 0 {
+                    r.position = 0.;
+                    continue;
+                }
                 active |= r.tick(dt, 0.9);
             }
             active
@@ -919,6 +1267,7 @@ impl Runtime {
         if self.interlock.active != Mode::Section && self.interlock.wanted != Mode::Section {
             self.cut = None;
         }
+        self.travel_readout();
         let touring = self.flow_tick(t);
         let turning = self.running
             && (self.standalone || self.cut.is_some() || self.interlock.active == Mode::Reverse);
@@ -943,14 +1292,20 @@ impl Runtime {
         // remain separate even on a 24-bit default framebuffer.
         frame.near = (c.radius * 0.025).clamp(0.025, 1.8);
         frame.look_at(c.eye(), c.target, c.fov);
+        c.frame_photo(&mut frame.projection_view);
         #[cfg(feature = "aircraft")]
         if self.walk.active {
             frame.near = 0.025;
             frame.look_at(self.walk.eye(), self.walk.look(), self.walk.fov());
         }
         frame.reflections = self.reflections;
-        if moving && !self.standalone {
-            frame.shadow = Shadow::Preview;
+        if !self.standalone {
+            frame.shadow = match (self.supersampled.is_some(), moving) {
+                (true, false) => Shadow::Extreme,
+                (true, true) => Shadow::ExtremePreview,
+                (false, true) => Shadow::Preview,
+                (false, false) => Shadow::Full,
+            };
         }
         frame.shadow_revision = self.revision;
         let frustum = scene::Frustum::new(frame.projection_view);
@@ -963,8 +1318,7 @@ impl Runtime {
                 .project(&frame.projection_view, frame.eye, c.width, c.height);
         }
         let [rotor, high] = section::spins(self.clock);
-        let fan = self.interlock.progress(Mode::Fan);
-        let core = self.interlock.progress(Mode::Core);
+        let [fan, core] = self.interlock.maintenance();
         #[cfg(feature = "aircraft")]
         let powered = self.lights
             || (self.stand.env == 2
@@ -998,7 +1352,11 @@ impl Runtime {
                 continue;
             }
             #[cfg(feature = "aircraft")]
-            let banked = self.axes != [0.; 3] || self.controls.split.position != 0.;
+            let banked = self.controls.trim != 0.
+                || self.axes != [0.; 3]
+                || self.controls.split.position != 0.
+                || self.panels[25..].iter().any(|r| r.position != 0.)
+                || self.doors.motion[1..].iter().any(|r| r.position != 0.);
             #[cfg(not(feature = "aircraft"))]
             let banked = false;
             let grouped = if m.engine.is_some() {
@@ -1042,10 +1400,25 @@ impl Runtime {
                     }
                 }
                 if let Some(side) = m.engine {
-                    if m.group == Group::Accessories
-                        && !powerplant::accessories::visible(&p.id, fan, core)
-                    {
-                        m.scene.set_visible(idx, false);
+                    if let Some(cap) = p.id.strip_prefix("section-cap/") {
+                        let visible = settled.is_some_and(|(engine, q)| {
+                            engine == side
+                                && cap.parse::<u8>().is_ok_and(|i| i == q || i == (q + 1) % 4)
+                        });
+                        m.scene.set_visible(idx, visible);
+                        if !visible {
+                            continue;
+                        }
+                    }
+                    // Standalone reuses the study assembly when the cowls open.
+                    // Restore both rendering and picking on every mode change.
+                    let visible = if m.group == Group::Accessories {
+                        powerplant::accessories::visible(&p.id, fan, core)
+                    } else {
+                        !m.detailed || powerplant::accessories::study_visible(&p.id, core)
+                    };
+                    m.scene.set_visible(idx, visible);
+                    if !visible {
                         continue;
                     }
                     let spin = if p.id.starts_with("rotor/") {
@@ -1056,6 +1429,11 @@ impl Runtime {
                         IDENTITY
                     };
                     d.model = multiply(m.install, multiply(spin, p.model));
+                    #[cfg(feature = "aircraft")]
+                    if let Some(i) = service::engine_index(&p.id) {
+                        d.model =
+                            multiply(service::PANELS[i].pose(self.panels[i].value()), d.model);
+                    }
                     if self.cut == Some(side) && section::is_shell(&p.id) {
                         d.planes = section::clip_at(
                             self.quad,
@@ -1071,10 +1449,8 @@ impl Runtime {
                     #[cfg(feature = "aircraft")]
                     {
                         d.model = if let Some(mat) = self.doors.pose(&p.id) {
-                            mat
-                        } else if let Some(k) = service::PANELS.iter().position(|x| {
-                            p.id.split_once('/').map_or(p.id.as_str(), |v| v.0) == x.id
-                        }) {
+                            cabin::linkage(&p.id, mat)
+                        } else if let Some(k) = service::part_index(&p.id) {
                             service::PANELS[k].pose_for(
                                 &p.id,
                                 if k == 8 {
@@ -1110,23 +1486,6 @@ impl Runtime {
                             d.material.shading = gfx::Shading::Placard;
                             d.material.albedo = self.placards;
                         }
-                        if p.id == "last-port-window" && !self.atlas.visible(&p.id) {
-                            m.scene.set_visible(idx, false);
-                            continue;
-                        }
-                        if p.id == "pack-left" || p.id == "ram-air-left" {
-                            self.atlas.bind(&mut d.material, false, false);
-                        }
-                        if matches!(
-                            p.id.as_str(),
-                            "pack-right"
-                                | "ram-air-right"
-                                | "conditioned-air"
-                                | "pneumatic"
-                                | "outflow-valve/aft-lid"
-                        ) {
-                            self.atlas.bind(&mut d.material, true, false);
-                        }
                     }
                 }
                 #[cfg(feature = "aircraft")]
@@ -1143,9 +1502,29 @@ impl Runtime {
                     }
                     self.atlas.apply(&p.id, &mut d.material);
                     if let Some(side) = m.engine {
-                        if let Some(id) = powerplant::goldfish(side, &p.id) {
+                        let paint_id =
+                            if service::engine_index(&p.id).is_some() && !p.id.contains("/trim/") {
+                                if p.id.ends_with("/-1") {
+                                    "casing/fan-cowl/-1"
+                                } else {
+                                    "casing/fan-cowl/1"
+                                }
+                            } else {
+                                &p.id
+                            };
+                        if let Some(id) = powerplant::goldfish(side, paint_id) {
                             self.atlas.apply(id, &mut d.material);
                         }
+                    }
+                    if let Some(i) =
+                        p.id.strip_prefix("pressure-refuel/switch-")
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .filter(|i| *i < 3)
+                    {
+                        let on = self.stand.env == 2
+                            && self.stand.apron.as_ref().is_some_and(|a| a.valves[i]);
+                        d.model = multiply(d.model, service::panel::switch_pose(i, on));
+                        m.scene.set_model(idx, d.model);
                     }
                     if p.id.ends_with("/stencil") {
                         let levels = self
@@ -1180,11 +1559,27 @@ impl Runtime {
                             d.material.emissive = if on { [2., 0.85, 0.08] } else { [1.4; 3] };
                         }
                     }
+                    if p.id.ends_with("/glass")
+                        && crate::doors::Doors::index(&p.id).is_some_and(|i| {
+                            !cabin::active(i, |j| self.doors.motion[j].position > 0.)
+                        })
+                    {
+                        // The unloaded cabin has no back wall to attenuate the sky.
+                        d.material = gfx::Material::paint(0x162b39, 0.21, 0.26);
+                        if powered {
+                            d.material.emissive = [0.85, 0.57, 0.29];
+                        }
+                    }
+                    if self.deck && self.camera.radius < 1.3 && p.id.starts_with("body/") {
+                        // Use the actual apertures, not a second projected window mask.
+                        d.material = gfx::Material::paint(0x343e46, 0.8, 0.);
+                        d.material.face = gfx::Face::Back;
+                    }
                     if self.deck && p.id.starts_with("windscreen/") {
                         d.material = d.material.transparent(0.20);
                         d.material.face = gfx::Face::Both;
                     }
-                    if p.id.starts_with("wing-etch/") {
+                    if p.id.starts_with("wing-etch/") || p.id.ends_with("/etch") {
                         d.material.shading = gfx::Shading::Wing;
                         d.material.alpha_test = 0.32;
                         d.material.polygon_offset = Some([-1., -1.]);
@@ -1210,7 +1605,9 @@ impl Runtime {
                             _ => d.material.emissive,
                         };
                     }
-                    if let Some(style) = finish(&p.id) {
+                }
+                if d.material.albedo.is_none() {
+                    if let Some(style) = finish(&p.id, m.group == Group::Accessories) {
                         self.finish
                             .apply(style, &mut d.material, &mut self.renderer)?;
                     }
@@ -1230,8 +1627,24 @@ impl Runtime {
                 }
             }
             if grouped {
-                for &draw in &m.latched {
-                    let mut d = draw;
+                for &(mut d, brushed, ink) in &m.latched {
+                    #[cfg(not(feature = "aircraft"))]
+                    let _ = ink;
+                    #[cfg(feature = "aircraft")]
+                    if ink {
+                        d.material.shading = gfx::Shading::Wing;
+                        d.material.alpha_test = 0.32;
+                        d.material.polygon_offset = Some([-1., -1.]);
+                        d.material.albedo = Some(self.wing);
+                        d.cast_shadow = false;
+                    }
+                    if brushed {
+                        self.finish.apply(
+                            paint::Finish::Brushed,
+                            &mut d.material,
+                            &mut self.renderer,
+                        )?;
+                    }
                     d.model = m.install;
                     #[cfg(feature = "aircraft")]
                     self.controls.pose(&mut d, "latched", m.engine);
@@ -1270,12 +1683,12 @@ impl Runtime {
                 if !self.walk.active && c.radius > 11. {
                     return None;
                 }
-                let dir = c.ray_from(
-                    [u * c.width as f32, v * c.height as f32],
-                    frame.eye,
-                    at,
-                    fov,
-                );
+                let xy = [u * c.width as f32, v * c.height as f32];
+                let dir = if self.walk.active {
+                    c.ray_from(xy, frame.eye, at, fov)
+                } else {
+                    c.ray(xy)
+                };
                 let ray = scene::Ray::new(frame.eye, dir)?;
                 let (id, h) = candidates
                     .iter()
@@ -1301,39 +1714,60 @@ impl Runtime {
                 || more
         };
         let reverse = self.interlock.progress(Mode::Reverse) > 0.99;
-        let active = self.cut.or(if reverse { Some(Side::Left) } else { None });
+        let active = if reverse { Some(Side::Left) } else { self.cut };
         let key = active
             .filter(|_| self.show_flow)
-            .map(|side| (side, self.quad, self.ground, reverse));
+            .map(|side| (side, self.quad, reverse || self.ground, reverse));
         if key != self.flow_key {
-            if let Some(streams) = self.streams.take() {
+            if let Some((streams, other)) = self.streams.take() {
                 streams.dispose(&mut self.renderer);
+                if let Some(right) = other {
+                    right.dispose(&mut self.renderer);
+                }
             }
+            self.flow_key = None;
             if let Some((side, q, ground, reverse)) = key {
-                self.streams = Some(flow::Presentation::new(
-                    side,
-                    q,
-                    ground,
-                    reverse,
-                    &mut self.renderer,
-                )?);
+                let primary =
+                    flow::Presentation::new(side, q, ground, reverse, &mut self.renderer)?;
+                // Both sleeves deploy together. Sample the right duct separately
+                // so the asymmetric walls are preserved without a reflected pose.
+                let other = if reverse && !self.standalone {
+                    match flow::Presentation::new(Side::Right, q, ground, true, &mut self.renderer)
+                    {
+                        Ok(right) => Some(right),
+                        Err(e) => {
+                            primary.dispose(&mut self.renderer);
+                            return Err(e);
+                        }
+                    }
+                } else {
+                    None
+                };
+                self.streams = Some((primary, other));
             }
             self.flow_key = key;
         }
-        if let (Some(side), Some(streams)) = (active, self.streams.as_mut()) {
-            let install = if self.standalone {
-                IDENTITY
-            } else {
-                translation(side.install([0.; 3]))
-            };
-            streams.filter = self.flow_lesson.branch;
-            streams.draw(self.clock, &mut self.renderer, &mut self.draws, install)?;
+        if let (Some(side), Some((primary, other))) = (active, self.streams.as_mut()) {
+            for (side, streams) in [(side, Some(primary)), (Side::Right, other.as_mut())] {
+                let Some(streams) = streams else { continue };
+                let install = if self.standalone {
+                    IDENTITY
+                } else {
+                    translation(side.install([0.; 3]))
+                };
+                streams.filter = self.flow_lesson.branch;
+                streams.draw(self.clock, &mut self.renderer, &mut self.draws, install)?;
+            }
         }
         #[cfg(feature = "aircraft")]
         let moving = moving
             | self
                 .detail
                 .frame(&self.models, &mut self.draws, &frame, &mut self.renderer);
+        if let Some([width, height]) = self.supersampled {
+            frame.width = width;
+            frame.height = height;
+        }
         self.renderer.render(&frame, &self.draws)?;
         #[cfg(feature = "aircraft")]
         let more = more || more_cabin || (powered && !self.reduced);

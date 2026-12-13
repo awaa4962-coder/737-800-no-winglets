@@ -241,10 +241,27 @@ impl Cable {
                 );
             }
         }
+        let mut tip = nozzle.finish();
+        if i == 1 {
+            // The round PCA hose ends in an oval adapter. At lock, local Z
+            // follows the fuselage and local Y spans the short flange axis.
+            for (p, n) in tip.positions.iter_mut().zip(&mut tip.normals) {
+                let t = (1. + p[0] / HEAD[1] as f32).clamp(0., 1.);
+                let sy = (0.109 - 0.011 * t) / r as f32;
+                let sz = (0.109 + 0.047 * t) / r as f32;
+                p[1] *= sy;
+                p[2] *= sz;
+                let ny = n[1] / sy;
+                let nz = n[2] / sz;
+                let nx =
+                    n[0] + (0.011 * p[1] * ny / sy - 0.047 * p[2] * nz / sz) / (HEAD[1] * r) as f32;
+                *n = unit([nx, ny, nz].map(f64::from)).map(|v| v as f32);
+            }
+        }
         parts.push(
             Part::new(
                 format!("apron/tip/{}", LINES[i]),
-                nozzle.finish(),
+                tip,
                 if i == 0 { 0x33393f } else { 0xb7c3c7 },
             )
             .finish(0.32, 0.66),

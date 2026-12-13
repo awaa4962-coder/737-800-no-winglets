@@ -48,6 +48,15 @@ pub fn split(
     clip: &[[f32; 2]],
     accept: impl Fn([f32; 3]) -> bool,
 ) {
+    split_face(m, out, axis, clip, |v, _| accept(v))
+}
+pub(super) fn split_face(
+    m: &mut MeshData,
+    out: &mut MeshData,
+    axis: usize,
+    clip: &[[f32; 2]],
+    accept: impl Fn([f32; 3], [f32; 3]) -> bool,
+) {
     let (lo, hi) = clip.iter().fold(
         ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
         |(lo, hi), q| {
@@ -65,7 +74,7 @@ pub fn split(
             .into_iter()
             .enumerate()
             .any(|(j, k)| pts.iter().all(|p| p[k] < lo[j]) || pts.iter().all(|p| p[k] > hi[j]))
-            || !accept(pts[0])
+            || !accept(pts[0], m.normals[tri[0] as usize])
         {
             m.indices.extend(tri);
             continue;

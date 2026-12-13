@@ -10,10 +10,25 @@ fn category(id: &str) -> Option<&'static str> {
     if id.starts_with("casing/link/") {
         return Some("casing/link/");
     }
-    match id.split_once('/')?.0 {
-        "wing" | "aileron" | "krueger" | "flap-in" | "flap-out" | "flap-in-aft"
-        | "flap-out-aft" | "track-0" | "track-1" | "track-2" | "spoiler-0" | "spoiler-1"
-        | "spoiler-2" | "spoiler-3" | "spoiler-4" | "spoiler-5" => Some("wing/"),
+    if id.starts_with("53") || id.starts_with("63") {
+        match id.split_once('/') {
+            None if id.len() == 5 => return Some("tank-skin/"),
+            Some((_, "etch")) => return Some("tank-ink/"),
+            _ => return None,
+        }
+    }
+    let (key, detail) = id.split_once('/')?;
+    if key.starts_with("door-") || key.starts_with("exit-") || key.starts_with("cargo-") {
+        return match detail {
+            "hardware" | "pull" => Some("handles/"),
+            "recess" => Some("recesses/"),
+            _ => None,
+        };
+    }
+    match key {
+        "tail" | "elevator" | "wing" | "aileron" | "krueger" | "flap-in" | "flap-out"
+        | "flap-in-aft" | "flap-out-aft" | "track-0" | "track-1" | "track-2" | "spoiler-0"
+        | "spoiler-1" | "spoiler-2" | "spoiler-3" | "spoiler-4" | "spoiler-5" => Some("wing/"),
         "slat" | "leading" => Some("leading/"),
         _ => None,
     }
@@ -23,7 +38,16 @@ pub fn member(id: &str) -> bool {
 }
 pub fn groups(parts: &[Part]) -> Result<Vec<Part>, String> {
     let mut groups = vec![];
-    for prefix in ["casing/blocker/", "casing/link/", "wing/", "leading/"] {
+    for prefix in [
+        "casing/blocker/",
+        "casing/link/",
+        "wing/",
+        "leading/",
+        "handles/",
+        "recesses/",
+        "tank-skin/",
+        "tank-ink/",
+    ] {
         let mut b = Builder::new();
         let mut ranges = vec![];
         let mut appearance = None;
@@ -52,13 +76,13 @@ pub fn groups(parts: &[Part]) -> Result<Vec<Part>, String> {
     }
     Ok(groups)
 }
-pub fn upload(r: &mut Renderer, parts: &[Part]) -> Result<Vec<Draw>, String> {
+pub fn upload(r: &mut Renderer, parts: &[Part]) -> Result<Vec<(Draw, bool, bool)>, String> {
     groups(parts)?
         .iter()
         .map(|p| {
             let mut d = Draw::from_part(r.upload(&p.mesh)?, p);
             d.material.face = gfx::Face::Both;
-            Ok(d)
+            Ok((d, p.id == "handles/latched", p.id == "tank-ink/latched"))
         })
         .collect()
 }

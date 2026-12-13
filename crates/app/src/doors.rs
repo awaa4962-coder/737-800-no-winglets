@@ -1,15 +1,10 @@
 use super::runtime::Ramp;
 use crate::camera::Camera;
-use airframe::{pivot, skin, DOORS};
-use contracts::{world, Mat4, INCH};
-use std::f64::consts::FRAC_PI_2;
+use airframe::{skin, DOORS};
+use contracts::{world, Mat4};
 #[derive(Default)]
 pub struct Doors {
     pub(crate) motion: [Ramp; 11],
-}
-fn blend(p: f64, a: f64, b: f64) -> f64 {
-    let x = ((p - a) / (b - a)).clamp(0., 1.);
-    x * x * x * (x * (6. * x - 15.) + 10.)
 }
 impl Doors {
     pub fn index(id: &str) -> Option<usize> {
@@ -34,14 +29,20 @@ impl Doors {
             let (skew, shift, range, elevation) = match i {
                 1 => (0.56, -0.10, 5.08, 0.046),
                 2 => (0.41, -0.07, 4.92, 0.046),
-                3 | 4 => (-0.61, -0.055, 5.14, 0.055),
-                9 => (0.37, 0., 4.3, -0.16),
-                10 => (-0.37, 0., 4.3, -0.16),
-                _ => (0.27, 0., 4.4, 0.13),
+                3 | 4 => (0.49, -0.24, 4.91, 0.045),
+                9 => (0.28, 0., 3.54, -0.19),
+                10 => (-0.28, 0., 3.54, -0.19),
+                _ => (-0.33, 0., 3.57, -0.065),
             };
             let aspect = c.width as f32 / c.height.max(1) as f32;
             c.set(
-                skin(x + shift * w, y + h / 2., s).map(|v| v as f32),
+                {
+                    let mut aim = skin(x + shift * w, y + h / 2., s);
+                    if (5..=8).contains(&i) {
+                        aim[1] += 0.20;
+                    }
+                    aim.map(|v| v as f32)
+                },
                 range * (0.80 / aspect).max(1.),
                 if s > 0. {
                     skew
@@ -55,7 +56,14 @@ impl Doors {
     pub fn tick(&mut self, dt: f64) -> bool {
         let mut busy = false;
         for (i, m) in self.motion.iter_mut().enumerate() {
-            busy |= m.tick(dt, if (1..=4).contains(&i) { 1.55 } else { 1.2 });
+            busy |= m.tick(
+                dt,
+                match i {
+                    1..=4 => 1.92,
+                    9 | 10 => 1.78,
+                    _ => 1.2,
+                },
+            );
         }
         busy
     }
@@ -65,49 +73,10 @@ impl Doors {
         if i == 0 && (p != 0. || id.starts_with("radome/stay")) {
             return Some(service::radar::pose(id, p));
         }
-        if p == 0. {
+        if i == 0 {
             return Some(contracts::IDENTITY);
         }
-        let (key, s, x, y, w, h) = DOORS[i - 1];
-        let upper = skin(x, y + h, s);
-        if key.starts_with("door") {
-            let arm = skin(x - w / 2., y + h * 0.58, s);
-            let a = blend(p, 0., 0.12);
-            let swing = blend(p, 0.25, 1.);
-            let slide = [
-                -2.45 * swing,
-                1.05 * a * (1. - blend(p, 0.12, 0.169)),
-                s * (-2.6 * a + 15.6 * blend(p, 0.12, 0.33)),
-            ]
-            .map(|d| d * INCH);
-            Some(pivot(
-                arm,
-                [0., 1., 0.],
-                -s * 170f64.to_radians() * swing,
-                slide,
-            ))
-        } else if key.starts_with("cargo") {
-            let turn = (h * INCH).atan2((upper[2] - skin(x, y, s)[2]).abs());
-            let t = blend(p, 0., 1.);
-            let d = [
-                0.,
-                2.7 * (t * FRAC_PI_2).sin() * INCH,
-                -s * (3. * blend(p, 0., 0.17) + 24. * t) * INCH,
-            ];
-            Some(pivot(
-                upper,
-                [1., 0., 0.],
-                s * turn * blend(p, 0.07, 0.97),
-                d,
-            ))
-        } else {
-            Some(pivot(
-                upper,
-                [1., 0., 0.],
-                -s * 104f64.to_radians() * p,
-                [0.; 3],
-            ))
-        }
+        Some(cabin::door_pose(DOORS[i - 1], id, self.motion[i].position))
     }
 }
 #[cfg(test)]

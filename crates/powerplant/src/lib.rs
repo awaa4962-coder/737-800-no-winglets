@@ -122,7 +122,7 @@ fn push(out: &mut Vec<Part>, name: &str, b: Builder, rgb: u32, rough: f32, metal
 pub fn build(side: Side, detail: bool) -> Vec<Part> {
     let mut parts = Vec::new();
     nacelle::housing(&mut parts, side, detail);
-    stages::fan(&mut parts, detail);
+    stages::fan(&mut parts);
     stages::shaft_train(&mut parts, detail);
     reverser::hardware(&mut parts, side, detail);
     parts

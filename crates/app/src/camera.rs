@@ -16,6 +16,7 @@ pub struct Camera {
     pub yaw: f32,
     pub pitch: f32,
     pub fov: f32,
+    pub lens: [f32; 3],
     pointers: [Option<Contact>; 2],
     pinching: bool,
 }
@@ -29,6 +30,7 @@ impl Camera {
             yaw: 0.,
             pitch: 0.,
             fov: 35.,
+            lens: [0.; 3],
             pointers: [None; 2],
             pinching: false,
         };
@@ -69,6 +71,7 @@ impl Camera {
         );
     }
     pub fn set(&mut self, target: [f32; 3], radius: f32, yaw: f32, pitch: f32) {
+        self.lens = [0.; 3];
         self.target = target;
         self.radius = radius;
         self.yaw = yaw;
@@ -80,8 +83,33 @@ impl Camera {
         let dir = [h * s, v, h * c];
         std::array::from_fn(|i| self.target[i] + dir[i] * self.radius)
     }
+    /// Rotate the film plane, then offset the optical centre. Transform
+    /// clip coordinates before frustum culling and projected labels.
+    pub fn frame_photo(&self, pv: &mut [f32; 16]) {
+        if self.lens == [0.; 3] {
+            return;
+        }
+        let [dx, dy, roll] = self.lens;
+        let (s, c) = roll.sin_cos();
+        let aspect = self.width as f32 / self.height as f32;
+        for col in pv.as_chunks_mut::<4>().0 {
+            let [x, y, _, w] = *col;
+            col[0] = c * x + s * y / aspect + dx * w;
+            col[1] = -s * x * aspect + c * y + dy * w;
+        }
+    }
     pub fn ray(&self, xy: [f32; 2]) -> [f32; 3] {
-        self.ray_from(xy, self.eye(), self.target, self.fov)
+        let [dx, dy, roll] = self.lens;
+        let (s, c) = roll.sin_cos();
+        let (hw, hh) = (self.width as f32 * 0.5, self.height as f32 * 0.5);
+        let x = xy[0] - (1. + dx) * hw;
+        let y = (1. - dy) * hh - xy[1];
+        self.ray_from(
+            [hw + c * x - s * y, hh - s * x - c * y],
+            self.eye(),
+            self.target,
+            self.fov,
+        )
     }
     pub fn ray_from(&self, xy: [f32; 2], eye: [f32; 3], center: [f32; 3], fov: f32) -> [f32; 3] {
         let target = center;
@@ -168,6 +196,32 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optical_roll_and_offsets_match_pick_rays() {
+        for (w, h) in [(876, 672), (393, 844)] {
+            let mut c = Camera::new(w, h, false);
+            for lens in [[0.12, -0.20, 0.026], [-0.5, 0.1, 1.48], [0.; 3]] {
+                c.lens = lens;
+                let mut frame = gfx::Frame::studio(w, h);
+                frame.look_at(c.eye(), c.target, c.fov);
+                c.frame_photo(&mut frame.projection_view);
+                for pixel in [[81., 128.], [360., 492.]] {
+                    let ray = c.ray(pixel);
+                    let p: [f32; 3] = std::array::from_fn(|i| c.eye()[i] + ray[i] * c.radius);
+                    let project = |i: usize| {
+                        let m = &frame.projection_view;
+                        p[0] * m[i] + p[1] * m[i + 4] + p[2] * m[i + 8] + m[i + 12]
+                    };
+                    assert!(
+                        ((1. + project(0) / project(3)) * 0.5 * w as f32 - pixel[0]).abs() < 0.01
+                    );
+                    assert!(
+                        ((1. - project(1) / project(3)) * 0.5 * h as f32 - pixel[1]).abs() < 0.01
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn pinch_and_blur() {
         let mut c = Camera::new(1280, 720, false);

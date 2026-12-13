@@ -1,6 +1,13 @@
 //! Local service fixtures. Units inside each rack are inches, +Z faces
 //! the mechanic and +Y is the top of the physical instrument board.
 use super::*;
+mod equipment;
+pub(super) fn removal_depth(p: &Panel) -> f64 {
+    equipment::wing_depth(p) + 0.8
+}
+mod ducts;
+mod fittings;
+pub(super) use ducts::actuator_pose;
 use geometry::{dot, glyph};
 use std::collections::BTreeMap;
 const AL: u32 = 0xaebdc3;
@@ -31,9 +38,9 @@ const PLATES: [&str; 20] = [
     "GROUND AIR",
     "POTABLE WATER",
     "LAVATORY SERVICE",
-    "AIR CYCLE UNIT",
-    "DANGER",
-    "FLOW",
+    "WATER SEPARATOR",
+    "PRECONDITIONED AIR",
+    "KG",
 ];
 pub fn screen_data(levels: &[f64; 3]) -> Vec<u8> {
     let mut image = vec![0u8; 512 * 256 * 4];
@@ -60,8 +67,8 @@ pub fn screen_data(levels: &[f64; 3]) -> Vec<u8> {
         };
     for (i, text) in PLATES.iter().enumerate() {
         let (fg, bg) = match i {
+            19 => (0xdec67f, 0x0b1617),
             5..=11 => (0x1e272b, 0xdedcca),
-            18 => (0xffffff, RED),
             _ => (0xf0eee2, BLACK),
         };
         paint(i % 2 * 256, i / 2 * 20, 256, 20, text, 2, fg, bg);
@@ -75,7 +82,7 @@ pub fn screen_data(levels: &[f64; 3]) -> Vec<u8> {
             56,
             &format!("{val:04}"),
             5,
-            0xc5ecc2,
+            0xf3bd60,
             0x0b1617,
         );
     }
@@ -92,7 +99,7 @@ impl Frame {
         let n = p.normal();
         let right = match p.plane {
             Wing => sub(p.point(0., 1.), p.point(0., -1.)),
-            Side(side) => scale(sub(p.point(1., 0.), p.point(-1., 0.)), side),
+            Side(side) | Engine(_, side) => scale(sub(p.point(1., 0.), p.point(-1., 0.)), side),
             _ => sub(p.point(1., 0.), p.point(-1., 0.)),
         };
         let up = unit(cross(n, right));
@@ -135,6 +142,11 @@ impl Rack<'_> {
             BRASS => "brass",
             RED => "red",
             BLUE => "blue",
+            equipment::GREEN => "zinc",
+            equipment::IVORY => "ivory",
+            equipment::BROWN => "brown",
+            equipment::OCHRE => "yellow",
+            equipment::SEAL => "mastic",
             _ => "enamel",
         };
         self.item(name, color)
@@ -155,13 +167,28 @@ impl Rack<'_> {
                 }
                 let (r, m) = match c {
                     SS => (0.26, 0.66),
+                    0xb7a07b | 0xbdb39e | 0xb7b5a8 => (0.38, 0.51),
+                    equipment::BROWN => (0.32, 0.24),
+                    equipment::GREEN => (0.51, 0.19),
                     BRASS => (0.3, 0.61),
                     AL => (0.35, 0.48),
                     ALLOY => (0.5, 0.4),
                     RUBBER => (0.8, 0.02),
+                    BLACK => (0.56, 0.13),
+                    PRIMER => (0.61, 0.16),
+                    SILICONE => (0.68, 0.06),
+                    BLUE => (0.18, 0.22),
+                    0x181e21 => (0.29, 0.29),
+                    0x74815e => (0.43, 0.34),
+                    0x889393 | 0xb9c1bf => (0.38, 0.31),
                     _ => (0.45, 0.08),
                 };
-                Some(Part::new(format!("{}/{}", self.p.id, suffix), g, c).finish(r, m))
+                let name = if suffix == "enamel" || suffix == "back-stick" {
+                    format!("{}/{}/{:x}", self.p.id, suffix, c)
+                } else {
+                    format!("{}/{}", self.p.id, suffix)
+                };
+                Some(Part::new(name, g, c).finish(r, m))
             })
             .collect()
     }
@@ -178,19 +205,26 @@ impl Rack<'_> {
             (((id - 20) * 168 + 84) as f64, 228., 80., 25.)
         };
         let corners = [[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]];
+        // These two belly stations are approached from starboard. Rotate
+        // the printed plate in its own plane, leaving the actual ports fixed.
+        let (dx, dy) = if matches!(id, 14 | 15) {
+            (-dx, -dy)
+        } else {
+            (dx, dy)
+        };
         self.item("stencil", 0xffffff).quad_uv(
             corners.map(|[u, v]| [x + u * w * 0.5, y + v * h * 0.5, z]),
             corners.map(|[u, v]| [(cx + dx * u) / 512., (cy + dy * v) / 256.]),
         );
     }
     fn ring(&mut self, [x, y, z]: Point, r: f64, t: f64, c: u32) {
-        let path: Vec<_> = (0..=24)
+        let path: Vec<_> = (0..=48)
             .map(|i| {
-                let (s, k) = (i as f64 * TAU / 24.).sin_cos();
+                let (s, k) = (i as f64 * TAU / 48.).sin_cos();
                 [x + k * r, y + s * r, z]
             })
             .collect();
-        self.m(c).tube(&path, t, 6)
+        self.m(c).tube(&path, t, 9)
     }
     fn nozzle(&mut self, [x, y, z]: Point, r: f64, flap: bool) {
         let at = |a: f64, d: f64, h: f64| [x + d * r * a.cos(), y + d * r * a.sin(), z + r * h];
@@ -210,9 +244,9 @@ impl Rack<'_> {
         ];
         for edge in profile.windows(2) {
             let [[ra, ha], [rb, hb]] = [edge[0], edge[1]];
-            for i in 0..32 {
-                let a = i as f64 * TAU / 32.;
-                let b = a + TAU / 32.;
+            for i in 0..64 {
+                let a = i as f64 * TAU / 64.;
+                let b = a + TAU / 64.;
                 self.m(AL)
                     .quad(at(a, ra, ha), at(b, ra, ha), at(b, rb, hb), at(a, rb, hb));
             }
@@ -266,25 +300,35 @@ impl Rack<'_> {
         }
     }
     fn tether(&mut self, p: Point, q: Point, slack: f64) {
-        for j in 0..18 {
-            let f = j as f64 / 17.;
-            let o = add(
-                add(p, scale(sub(q, p), f)),
-                [0., -slack * (4. * f * (1. - f)), 0.14 * f],
-            );
-            let mut path = Vec::with_capacity(9);
-            for i in 0..=8 {
-                let (s, c) = (i as f64 * TAU / 8.).sin_cos();
-                path.push(add(
-                    o,
-                    if j % 2 == 0 {
-                        [0.18 * c, 0.115 * s, 0.]
-                    } else {
-                        [0.18 * c, 0., 0.115 * s]
-                    },
-                ));
-            }
-            self.m(SS).tube(&path, 0.032, 4);
+        // Closely interlocked ovals. Align the long axis with the local
+        // tangent rather than repeating a horizontal link on a diagonal.
+        let curve = |t: f64| {
+            add(
+                add(p, scale(sub(q, p), t)),
+                [0., -slack * 4. * t * (1. - t), 0.],
+            )
+        };
+        let count = (geometry::length(sub(q, p)) / 0.184).ceil() as usize;
+        for j in 0..count {
+            let a = curve(j as f64 / count as f64);
+            let b = curve((j + 1) as f64 / count as f64);
+            let o = scale(add(a, b), 0.5);
+            let d = sub(b, a);
+            let tangent = unit(d);
+            let lateral = unit(cross(tangent, [0., 0., 1.]));
+            let minor = if j % 2 == 0 {
+                lateral
+            } else {
+                cross(tangent, lateral)
+            };
+            let major = geometry::length(d) * 0.5 + 0.058;
+            let path: Vec<_> = (0..=16)
+                .map(|i| {
+                    let (s, c) = (i as f64 * TAU / 16.).sin_cos();
+                    add(o, add(scale(tangent, c * major), scale(minor, s * 0.091)))
+                })
+                .collect();
+            self.m(SS).tube(&path, 0.022, 6);
         }
     }
 }
@@ -293,6 +337,7 @@ pub fn socket(p: &Panel) -> Point {
         "pressure-refuel" => [-7.2, 0., -0.38],
         "external-power" => [0., -0.71, -1.79],
         "potable-water" => [-3.7, 0.35, -0.86],
+        "conditioned-air" => [0., 0., PCA_FACE],
         _ => [0.; 3],
     };
     Frame::new(p).world(origin)
@@ -302,6 +347,19 @@ fn gauge(i: usize) -> f64 {
 }
 pub fn pilot(i: usize) -> Point {
     Frame::new(&PANELS[11]).world([gauge(i), 1.95, -3.44])
+}
+/// The lever pivots on a fixed bush. Only the blade and ball move.
+pub fn switch_pose(index: usize, on: bool) -> Mat4 {
+    if !on || index >= 3 {
+        return IDENTITY;
+    }
+    let rack = Frame::new(&PANELS[11]);
+    airframe::pivot(
+        rack.world([gauge(index), -0.29, -3.66]),
+        rack.axis[0],
+        -2.0 * 0.39_f64.atan2(0.90),
+        [0.; 3],
+    )
 }
 fn power(g: &mut Rack) {
     g.m(AL).cuboid([0., 0., -3.6], [6.50, 7.80, 1.36]);
@@ -353,7 +411,7 @@ fn power(g: &mut Rack) {
             ("not-in-use", 0xf0ede2)
         };
         g.item(id, c)
-            .ellipsoid([x, 1.24, -2.65], [0.32, 0.32, 0.19], 14);
+            .ellipsoid([x, 1.24, -2.65], [0.32, 0.32, 0.19], 24);
     }
 }
 fn fuel(g: &mut Rack) {
@@ -366,17 +424,23 @@ fn fuel(g: &mut Rack) {
         g.m(ALLOY)
             .cylinder([x, 1.95, -3.93], [x, 1.95, -3.63], 0.54, 18);
         g.m(BLUE)
-            .ellipsoid([x, 1.95, -3.62], [0.38, 0.38, 0.20], 14);
+            .ellipsoid([x, 1.95, -3.62], [0.38, 0.38, 0.20], 28);
         g.ring([x, 1.95, -3.55], 0.47, 0.067, SS);
         g.label(9, [x, 3.31, -3.89], 3.49, 0.6);
         g.label(6 + i, [x, 1.01, -3.89], 3.22, 0.58);
         g.m(BLACK)
-            .cylinder([x, -3.38, -3.93], [x, -3.38, -3.58], 1.56, 28);
+            .cylinder([x, -3.38, -3.93], [x, -3.38, -3.58], 1.56, 52);
         g.ring([x, -3.38, -3.56], 1.44, 0.07, ALLOY);
-        g.label(20 + i, [x, -3.38, -3.54], 2.61, 0.90);
+        g.m(RUBBER)
+            .cylinder([x, -3.38, -3.6], [x, -3.38, -3.55], 1.31, 48);
+        g.label(20 + i, [x, -3.29, -3.54], 2.35, 0.94);
+        g.label(19, [x, -4.09, -3.54], 0.66, 0.35);
         g.label(10, [x, -1.53, -3.89], 2.41, 0.45);
+        g.m(SS)
+            .cylinder([x, -0.29, -3.96], [x, -0.29, -3.66], 0.383, 6);
+        g.ring([x, -0.29, -3.65], 0.228, 0.051, ALLOY);
         let lever = g.item(["switch-0", "switch-1", "switch-2"][i], SS);
-        lever.cylinder([x, -0.29, -3.96], [x, -0.29, -3.66], 0.383, 6);
+        lever.sphere([x, -0.29, -3.66], 0.19, 16);
         lever.frustum([x, -0.29, -3.68], [x, -0.68, -2.76], 0.155, 0.111, 12);
         lever.sphere([x, -0.68, -2.76], 0.158, 10);
         for s in [-1., 1.] {
@@ -410,7 +474,7 @@ fn fuel(g: &mut Rack) {
     for z in [-4.35, -4.06] {
         g.ring([-7.2, 0., z], 3.33, 0.11, SS);
     }
-    g.tether([-9.4, -2.38, -2.34], [-6.1, -5.6, -2.25], 0.53);
+    g.tether([-9.18, -2.03, -2.34], [-6.1, -5.66, -2.25], 0.53);
     g.m(BLACK)
         .cylinder([-6.1, -6.5, -3.67], [-6.1, -6.5, -1.75], 0.89, 20);
     g.ring([-6.1, -6.5, -1.83], 0.91, 0.08, SS);
@@ -432,12 +496,13 @@ fn fuel(g: &mut Rack) {
 fn pack(g: &mut Rack) {
     // Twin radiator cores, ram-air shrouds and barrel edges on the outboard frame.
     let side = g.p.u.signum();
-    for y in [-7., 7.] {
+    // Offset the exchanger pair inboard of the step at x=31.
+    for y in [-7., 7.].map(|y| y - 2.93 * side) {
         g.m(ALLOY).cuboid([27., y, -10.75], [24.8, 12.4, 6.4]);
         g.m(BLACK).cuboid([27., y, -7.43], [24.1, 11.3, 0.26]);
-        for j in 0..36 {
+        for j in 0..76 {
             g.m(AL)
-                .cuboid([15.6 + j as f64 * 0.65, y, -7.12], [0.26, 10.95, 0.57]);
+                .cuboid([15.52 + j as f64 * 0.306, y, -7.12], [0.102, 10.95, 0.57]);
         }
         for i in [-1., 1.] {
             g.m(SS)
@@ -466,7 +531,12 @@ fn pack(g: &mut Rack) {
         (6.4, 9., 5.65, 2., ALLOY),
         (9., 15., 2., 2., AL),
     ] {
-        g.m(c).frustum([x0, yc, -8.31], [x1, yc, -8.31], r0, r1, 22);
+        let shell = if c == BLACK {
+            g.item("separator/anodized", 0x181e21)
+        } else {
+            g.m(c)
+        };
+        shell.frustum([x0, yc, -8.31], [x1, yc, -8.31], r0, r1, 42);
     }
     for (x, r) in [
         (-35., 4.78),
@@ -481,7 +551,7 @@ fn pack(g: &mut Rack) {
         (12., 2.23),
     ] {
         g.m(SS)
-            .cylinder([x - 0.35, yc, -8.31], [x + 0.35, yc, -8.31], r, 24);
+            .cylinder([x - 0.35, yc, -8.31], [x + 0.35, yc, -8.31], r, 42);
         g.m(ALLOY).cuboid([x, yc, -8.31 + r], [0.95, 1.83, 0.76]);
         g.m(SS).cylinder(
             [x, yc - 0.97, -7.98 + r],
@@ -490,7 +560,7 @@ fn pack(g: &mut Rack) {
             6,
         );
     }
-    g.label(17, [-26., yc, -3.12], 5.83, 1.29);
+    g.label(17, [-26., yc, -3.12], 5.83, 1.12);
     // Curved scrolls on compressor and turbine. Keep the flanges clear of
     // the access leaf while connecting the inlet and outlet elbows.
     for (x, dir) in [(-5.7, -1.), (5.7, 1.)] {
@@ -504,7 +574,7 @@ fn pack(g: &mut Rack) {
                 ]
             })
             .collect();
-        g.m(AL).tube(&turns, 1.36, 10);
+        g.m(AL).tube(&turns, 1.36, 20);
     }
     let y = -9. * side;
     g.m(AL).tube(
@@ -524,14 +594,14 @@ fn pack(g: &mut Rack) {
             [40., 0., -5.31],
         ],
         1.79,
-        12,
+        24,
     );
     for (x, y) in [(-33., y), (-16., y), (-1., y), (24., 0.), (35., 0.)] {
         g.m(SILICONE)
-            .cylinder([x - 1.51, y, -5.31], [x + 1.51, y, -5.31], 2.01, 16);
+            .cylinder([x - 1.51, y, -5.31], [x + 1.51, y, -5.31], 2.01, 28);
         for u in [x - 1.17, x + 1.17] {
             g.m(SS)
-                .cylinder([u - 0.18, y, -5.31], [u + 0.18, y, -5.31], 2.12, 16);
+                .cylinder([u - 0.18, y, -5.31], [u + 0.18, y, -5.31], 2.12, 28);
         }
     }
     for i in 0..9 {
@@ -625,8 +695,8 @@ fn fluid(g: &mut Rack) {
         );
         g.screws([xx, 0.08, -2.74], 0.87, 1.51, 0.14);
         g.tether(
-            [x - r * 0.73, y - 0.76 * r, z - 0.6],
-            [u, -2.12, -1.91],
+            [x + r * 0.60, y - 0.75 * r, z - 0.62 * r],
+            [u, -1.72, -1.91],
             0.88,
         );
         g.m(BLACK)
@@ -645,78 +715,78 @@ fn fluid(g: &mut Rack) {
         g.m(RED).cuboid([3.65, -0.65, -2.01], [2.75, 0.37, 0.49]);
     }
 }
-fn inlet(g: &mut Rack) {
-    let pca = g.p.id == "conditioned-air";
-    let oval = |t: f64, phase: f64, r: f64| {
-        let (s, c) = phase.sin_cos();
-        [r * 6.98 * c - 1.37 * t * t, r * 5.12 * s, 0.14 - 8.4 * t]
+// The rolled lip is recessed from the skin. The apron connector seats here,
+// not on the top of the closed lid. Dimensions follow the JS plenum profile.
+const PCA_FACE: f64 = -1.47;
+fn conditioned_air(g: &mut Rack) {
+    let oval = |a: f64, [x, rx, ry, z]: [f64; 4]| {
+        let (s, c) = a.sin_cos();
+        [x + rx * c, ry * s, z]
     };
-    if pca {
-        for k in 0..32 {
-            let a = k as f64 * TAU / 32.;
-            let b = a + TAU / 32.;
-            for (t0, t1, r0, r1, c) in [
-                (0., 0., 1.04, 0.90, AL),
-                (0.0, 0.22, 1.03, 1.08, SS),
-                (0.0, 0.04, 0.90, 0.91, BLACK),
-                (0.04, 0.45, 0.91, 0.88, ALLOY),
-                (0.45, 1., 0.88, 0.79, BLACK),
-            ] {
-                g.m(c).quad(
-                    oval(t0, a, r0),
-                    oval(t0, b, r0),
-                    oval(t1, b, r1),
-                    oval(t1, a, r1),
-                );
+    let profile = |r: f64, z: f64| [0., 1.43 * r, 0.90 * r, z];
+    let flange = [
+        [0., 8.91, 6.42, -6.55],
+        profile(4.21, -2.45),
+        profile(4.53, -2.27),
+        profile(4.65, -1.99),
+        profile(4.60, -1.68),
+        profile(4.31, PCA_FACE),
+        profile(4.06, -1.49),
+        profile(3.89, -1.68),
+        profile(3.73, -2.73),
+        profile(3.62, -3.16),
+    ];
+    let throat = |t: f64| {
+        let mut p = profile(3.62 - 1.50 * t, -3.16 - 6.65 * t);
+        p[0] = 3.25 * t * t;
+        p
+    };
+    let theta = TAU / 48.;
+    for k in 0..48 {
+        let a = k as f64 * theta;
+        let b = a + theta;
+        let mut strip = |p, q, c| g.m(c).quad(oval(a, p), oval(b, p), oval(b, q), oval(a, q));
+        for (i, pair) in flange.windows(2).enumerate() {
+            strip(
+                pair[0],
+                pair[1],
+                match i {
+                    0 | 8 => AL,
+                    6 => RUBBER,
+                    _ => SS,
+                },
+            );
+        }
+        g.m(RUBBER)
+            .triangle([3.25, 0., -9.81], oval(a, throat(1.)), oval(b, throat(1.)));
+    }
+    // Continuous normals around the ellipse and along the eccentric bend.
+    // Share ring vertices so the taper does not read as a tiled surface.
+    let wall = g.m(AL);
+    for j in 0..=12 {
+        let t = j as f64 / 12.;
+        let section = throat(t);
+        for k in 0..=48 {
+            let a = k as f64 * theta;
+            let (s, c) = a.sin_cos();
+            let da = [-section[1] * s, section[2] * c, 0.];
+            let dt = [6.5 * t - 1.50 * 1.43 * c, -1.50 * 0.90 * s, -6.65];
+            let v = wall.vertex(oval(a, section), unit(cross(da, dt)), [k as f64 / 48., t]);
+            if j > 0 && k > 0 {
+                wall.face(v - 50, v - 49, v);
+                wall.face(v - 50, v, v - 1);
             }
         }
-        return;
     }
-    let w = g.p.w * 0.89;
-    let h = g.p.h * 0.88;
-    let outflow = g.p.id == "outflow-valve";
-    let depth = if outflow {
-        11.
-    } else if g.p.id == "apu-inlet" {
-        22.
-    } else {
-        18.
-    };
-    for i in 0..8 {
-        let x = w * ((i as f64 + 0.5) / 8. - 0.5);
-        g.m(ALLOY).quad(
-            [x, -h * 0.5, -depth + 0.16],
-            [x, h * 0.5, -depth + 0.16],
-            [x + w * 0.081, h * 0.5, -depth + 2.8],
-            [x + w * 0.081, -h * 0.5, -depth + 2.8],
-        );
-        g.m(SS).cylinder(
-            [x + w * 0.081, -h * 0.5, -depth + 2.8],
-            [x + w * 0.081, h * 0.5, -depth + 2.8],
-            0.073,
-            7,
-        );
+    for x in [-6.54, 6.54] {
+        g.m(ALLOY).cuboid([x, 0., -2.21], [0.67, 2.23, 0.50]);
+        g.m(SS)
+            .cylinder([x, -0.65, -1.85], [x, 0.65, -1.85], 0.18, 12);
     }
-    if outflow {
-        g.label(18, [0., 0., -depth + 3.17], 6.7, 1.13);
-    }
-    for side in [-1., 1.] {
-        let y = side * h * 0.48;
-        g.m(ALLOY).cylinder(
-            [-w * 0.42, y, -depth],
-            [w * 0.04, y, -depth * 0.84],
-            0.36,
-            8,
-        );
-        g.m(SS).cylinder(
-            [w * 0.04, y, -depth * 0.84],
-            [w * 0.38, y, -depth * 0.45],
-            0.18,
-            9,
-        );
-    }
+    // Plate is mounted on the upper skirt, outside the mouth.
+    g.m(BLACK).cuboid([0., 5.18, -4.62], [6.78, 0.86, 1.45]);
+    g.label(18, [0., 5.18, -3.88], 6.70, 0.77);
 }
-
 /// Two independent toothed shutters. The central edges have complementary
 /// height, with a small running clearance. Both reuse the current skin UV.
 fn jaw(p: &Panel, aft: bool, inside: bool) -> MeshData {
@@ -800,11 +870,24 @@ fn frame(g: &mut Rack) {
     let p = g.p;
     let id = p.id;
     let depth = match id {
+        "112A" => 43.4,
+        "117A" => 36.,
+        "311BL" => 22.,
+        "315A" => 30.,
+        "brake-service" => 8.,
+        _ if p.tank() => equipment::wing_depth(p),
+        _ if p.engine() => {
+            if id.ends_with("2AR") {
+                3.8
+            } else {
+                5.5
+            }
+        }
         "pack-left" | "pack-right" => 16.5,
         "apu-inlet" => 22.,
         "outflow-valve" => 11.,
         "ram-air-left" | "ram-air-right" => 18.,
-        "conditioned-air" => 9.,
+        "conditioned-air" => 10.2,
         "pressure-refuel" => 5.6,
         _ => 4.7,
     };
@@ -813,22 +896,20 @@ fn frame(g: &mut Rack) {
         "apu-inlet" | "outflow-valve" | "ram-air-left" | "ram-air-right"
     );
     let large = id.starts_with("pack-");
-    let n = p.normal();
     let basis = g.frame;
     let xy = |x: f64, y: f64| basis.inverse(p.point(x, y));
-    let loop2 = p.contour();
-    let mut rim = Vec::new();
-    // Span the exact opening curvature, rather than a chord drawn through it.
-    for (&a, &b) in loop2.iter().zip(loop2.iter().cycle().skip(1)) {
-        let count = ((b[0] - a[0]).hypot(b[1] - a[1]) / 3.).ceil().max(1.) as usize;
-        for j in 0..count {
-            let t = j as f64 / count as f64;
-            rim.push(xy(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t));
-        }
-    }
+    let outline = p.rim();
+    let rim: Vec<_> = outline.iter().map(|&[x, y]| xy(x, y)).collect();
     let back = |v: Point| [v[0], v[1], -depth];
     let liner = |v: Point| sub(v, [0., 0., 0.28]);
-    let paint = if duct { BLACK } else { PRIMER };
+    let oval = id == "conditioned-air";
+    let paint = if duct {
+        BLACK
+    } else if oval {
+        AL
+    } else {
+        PRIMER
+    };
     let offset = if duct {
         0.064
     } else if large {
@@ -837,11 +918,70 @@ fn frame(g: &mut Rack) {
         0.076
     };
     for (&a, &b) in rim.iter().zip(rim.iter().cycle().skip(1)) {
-        g.m(paint).quad(a, b, back(b), back(a));
+        if id == "117A" && a[1].max(b[1]) < -p.h * 0.47 {
+            // Provide a lateral pocket for the roller shoes and the plug.
+            let at = |q: Point, d: f64, t: f64| {
+                let (sn, cs) = (t * 0.053).sin_cos();
+                [
+                    q[0],
+                    cs * q[1] - sn * (72. + d),
+                    cs * (72. + d) + sn * q[1] - 72.,
+                ]
+            };
+            let (lo, hi) = (-5.05, -11.);
+            for d in [lo, hi] {
+                for j in 0..11 {
+                    let t = j as f64;
+                    g.m(paint)
+                        .quad(at(a, d, t), at(b, d, t), at(b, d, t + 1.), at(a, d, t + 1.));
+                }
+            }
+            g.m(paint).quad(a, b, at(b, lo, 0.), at(a, lo, 0.));
+            g.m(paint)
+                .quad(at(a, hi, 0.), at(b, hi, 0.), back(b), back(a));
+            g.m(paint).quad(
+                at(a, hi, 11.),
+                at(b, hi, 11.),
+                at(b, lo, 11.),
+                at(a, lo, 11.),
+            );
+        } else {
+            g.m(paint).quad(a, b, back(b), back(a));
+        }
         g.m(paint).triangle([0., 0., -depth], back(a), back(b));
-        if id != "outflow-valve" {
-            let bld = g.item("back", 0xb9c1bf);
+    }
+    if id != "outflow-valve" {
+        let tint = match id {
+            "apu-inlet" | "ram-air-left" | "ram-air-right" => 0x889393,
+            "pressure-refuel" | "lavatory-service" => 0x989f64,
+            "potable-water" => 0xb7ad83,
+            "315A" | "112A" | "117A" | "311BL" => 0x9da566,
+            _ if p.tank() => 0x999d70,
+            _ => 0xb9c1bf,
+        };
+        let bld = g.item("back", tint);
+        // Sample intermediate radii on the curved host. A single triangle
+        // from the centre to the rim sinks through the ribs on a pack lid.
+        let mut outer = rim.clone();
+        let layers = if large || duct { 8 } else { 4 };
+        for k in (1..layers).rev() {
+            let t = k as f64 / layers as f64;
+            let inner: Vec<_> = outline.iter().map(|&[x, y]| xy(t * x, t * y)).collect();
+            for i in 0..outer.len() {
+                let j = (i + 1) % outer.len();
+                bld.quad(
+                    liner(inner[i]),
+                    liner(inner[j]),
+                    liner(outer[j]),
+                    liner(outer[i]),
+                );
+            }
+            outer = inner;
+        }
+        for (&a, &b) in rim.iter().zip(rim.iter().cycle().skip(1)) {
             bld.quad(a, liner(a), liner(b), b);
+        }
+        for (&a, &b) in outer.iter().zip(outer.iter().cycle().skip(1)) {
             bld.triangle([0., 0., -0.28], liner(b), liner(a));
         }
     }
@@ -856,74 +996,8 @@ fn frame(g: &mut Rack) {
         v[2] -= 0.26;
     }
     g.m(AL).tube(&seal, offset * 0.63, 5);
-    // Hinge barrel, paired trigger latches, inner ribs and braided bonding link.
-    let horizontal = p.hinge < 2;
-    let facing = if p.hinge == 0 || p.hinge == 3 {
-        1.
-    } else {
-        -1.
-    };
-    let (w, h) = if horizontal { (p.w, p.h) } else { (p.h, p.w) };
-    let q = |x: f64, y: f64, d: f64| {
-        let (x, y) = if horizontal { (x, y) } else { (y, x) };
-        basis.inverse(sub(p.point(x, y), scale(n, d * INCH)))
-    };
-    let knuckles = if large { 32 } else { 14 };
-    for i in 0..knuckles {
-        let x = w * (i as f64 / knuckles as f64 - 0.5) * 0.76;
-        let y = h * 0.49 * facing;
-        g.m(if i % 2 == 0 { SS } else { ALLOY }).cylinder(
-            q(x, y, 0.15),
-            q(x + 0.735 * w / knuckles as f64, y, 0.15),
-            if large { 0.235 } else { 0.132 },
-            9,
-        );
-    }
-    if id == "outflow-valve" {
-        return;
-    }
-    let r = if large { 0.31 } else { 0.11 };
-    for s in [-1., 1.] {
-        let x = w * s * 0.317;
-        let y = -facing * h * 0.372;
-        let a = q(x, y, 0.39);
-        let b = q(x, y + facing * 0.71, 0.56);
-        g.item("back-lock", BLACK).cylinder(a, b, r * 2.31, 10);
-        g.item("back-latch", SS)
-            .cylinder(q(x - r * 2.84, y, 0.5), q(x + r * 2.84, y, 0.5), r, 10);
-        g.item("back-latch", SS)
-            .frustum(a, b, r * 1.69, r * 1.24, 8);
-        let rib: Vec<_> = (0..=8)
-            .map(|i| q(x, h * (i as f64 * 0.095 - 0.38), 0.38))
-            .collect();
-        g.item("back-ribs", ALLOY).tube(&rib, r, 6);
-        if !duct {
-            let bond: Vec<_> = (0..=12)
-                .map(|i| {
-                    let t = i as f64 / 12.;
-                    q(
-                        x + w * 0.113 * t,
-                        facing * h * (0.479 - 0.156 * t),
-                        0.3 + 0.32 * (TAU * 0.5 * t).sin(),
-                    )
-                })
-                .collect();
-            g.item("back-strap", BRASS).tube(&bond, r * 0.59, 6);
-        }
-    }
-    if large {
-        for i in -4..=4 {
-            let x = w * i as f64 * 0.098;
-            let rib: Vec<_> = (0..=10)
-                .map(|j| q(x, h * (j as f64 * 0.087 - 0.435), 0.42))
-                .collect();
-            g.item("back-ribs", ALLOY).tube(&rib, 0.21, 6);
-            for j in -4..=4 {
-                let y = h * j as f64 * 0.097;
-                g.item("back-latch", SS)
-                    .cylinder(q(x, y, 0.49), q(x, y, 0.69), 0.14, 6);
-            }
-        }
+    if !p.tank() && id != "117A" {
+        fittings::leaf(g, &outline);
     }
 }
 pub(super) fn build(p: &Panel) -> Vec<Part> {
@@ -938,11 +1012,64 @@ pub(super) fn build(p: &Panel) -> Vec<Part> {
         "external-power" => power(&mut g),
         "pack-left" | "pack-right" => pack(&mut g),
         "pneumatic" | "potable-water" | "lavatory-service" => fluid(&mut g),
-        _ => inlet(&mut g),
+        "conditioned-air" => conditioned_air(&mut g),
+        "apu-inlet" | "outflow-valve" | "ram-air-left" | "ram-air-right" => ducts::build(&mut g),
+        _ => equipment::build(&mut g),
     }
+    fittings::install(&mut g);
     let mut parts = g.finish();
     if p.id == "outflow-valve" {
         shutters(p, &mut parts, true);
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refuelling_toggle_rotates_around_the_bush_without_moving_the_board() {
+        let f = Frame::new(&PANELS[11]);
+        for i in 0..3 {
+            let off = switch_pose(i, false);
+            assert_eq!(off, IDENTITY);
+            let on = switch_pose(i, true);
+            let pivot = f.world([gauge(i), -0.29, -3.66]);
+            let tip = f.world([gauge(i), -0.68, -2.76]);
+            let end = f.world([gauge(i), 0.10, -2.76]);
+            assert!(geometry::length(sub(contracts::transform(on, pivot), pivot)) < 1e-5);
+            assert!(geometry::length(sub(contracts::transform(on, tip), end)) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn leaf_hardware_uses_parent_transform_and_keeps_host_channels_separate() {
+        for p in PANELS {
+            let parts = p.interior();
+            assert_eq!(
+                parts
+                    .iter()
+                    .any(|part| part.id.ends_with("back-hinges/steel")),
+                !p.tank() && p.id != "117A"
+            );
+            if p.id == "117A" {
+                assert!(parts.iter().any(|part| part.id.ends_with("back-bearing")));
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            for part in parts {
+                assert!(ids.insert(part.id.clone()), "duplicate id {}", part.id);
+                let suffix = part.id.split_once('/').unwrap().1;
+                for t in [0., 0.25, 0.5, 0.75, 1.] {
+                    let m = p.pose_for(&part.id, t);
+                    if suffix.starts_with("back") {
+                        assert_eq!(m, p.pose(t));
+                    } else if suffix.starts_with("aft-") {
+                        assert_eq!(m, p.pose_for("outflow-valve/aft-lid", t));
+                    } else if !matches!(suffix, "piston" | "actuator") {
+                        assert_eq!(m, IDENTITY, "fixed equipment followed {}", part.id);
+                    }
+                }
+            }
+        }
+    }
 }

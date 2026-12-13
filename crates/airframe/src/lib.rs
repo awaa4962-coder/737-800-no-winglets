@@ -15,20 +15,7 @@ pub fn height(x: f32) -> (f32, f32) {
     (lo as f32, hi as f32)
 }
 
-pub type Opening = (&'static str, f64, f64, f64, f64, f64);
-/// id, handedness, centre station, sill, width, height
-pub const DOORS: [Opening; 10] = [
-    ("door-l1", 1., 130., 808.63, 34., 69.5),
-    ("door-r1", -1., 116., 808.63, 30., 63.5),
-    ("door-l2", 1., 1187., 808.63, 30., 69.5),
-    ("door-r2", -1., 1187., 808.63, 30., 62.5),
-    ("exit-lf", 1., 589.5, 821.165, 20., 38.),
-    ("exit-la", 1., 627.5, 821.165, 20., 38.),
-    ("exit-rf", -1., 589.5, 821.165, 20., 38.),
-    ("exit-ra", -1., 627.5, 821.165, 20., 38.),
-    ("cargo-forward", -1., 268.25, 757.6, 48., 36.7),
-    ("cargo-aft", -1., 1032.5, 759.6, 48., 34.4),
-];
+pub use contracts::{Opening, DOORS};
 
 fn smooth(x: f64, a: f64, b: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
@@ -42,13 +29,38 @@ pub fn skin(x: f64, y: f64, sign: f64) -> Point {
         width * (1. - h * h).max(0.).sqrt() * (1. + blend * (sample(BARREL, h).unwrap()[1] - 1.));
     world([x, y, sign * breadth])
 }
+/// Shared cylindrical projection for the belly hatches and their stencil ink.
+pub fn belly(x: f64, u: f64) -> Point {
+    let (lo, hi) = height(x as f32);
+    let (mut a, mut b) = (lo as f64, 0.5 * (lo as f64 + hi as f64));
+    for _ in 0..24 {
+        let m = (a + b) * 0.5;
+        if skin(x, m, 1.)[2] < u.abs() * INCH {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    world([x, (a + b) * 0.5, u])
+}
 pub fn uv(x: f64, y: f64) -> [f64; 2] {
     [(x + 72.) / 1552., (y - 732.) / 448.]
 }
 
+// Blend the wheel-well fairing into the pressure barrel aft of the packs.
+// Its lower surface meets the outer sidewalls of the folded wheels; the
+// well rim, leg cutout and belly light all follow this same loft.
+pub fn well_fairing(x: f64, y: f64, z: f64) -> f64 {
+    let f = smooth(x, 654., 680.) * smooth(x, 834., 729.) * smooth(y, 808., 778.);
+    y + f * (contracts::main_bay_skin(z) - y)
+}
+
 fn polar(x: f64, a: f64, sign: f64) -> Point {
     let [_, lo, hi, _] = sample(BODY, x).unwrap();
-    skin(x, (hi + lo + (hi - lo) * a.sin()) * 0.5, sign)
+    let y = (hi + lo + (hi - lo) * a.sin()) * 0.5;
+    let mut p = skin(x, y, sign);
+    p[1] += (well_fairing(x, y, p[2] / INCH) - y) * INCH;
+    p
 }
 fn station_angle(x: f64, y: f64) -> f64 {
     let [_, lo, hi, _] = sample(BODY, x).unwrap();
@@ -254,12 +266,14 @@ fn windows(parts: &mut Vec<Part>, s: f64) {
 }
 pub fn build(extra: &[Opening]) -> Vec<Part> {
     let mut parts = vec![];
+    let mut trim = Builder::new();
     for s in [1., -1.] {
         hull(&mut parts, s, extra);
         windows(&mut parts, s);
         surfaces::wing(&mut parts, s);
+        parts.push(surfaces::pylon(s, &mut trim));
     }
-    parts.extend(exterior::build());
+    parts.extend(exterior::fittings(trim));
     parts
 }
 
@@ -269,6 +283,14 @@ mod tests {
     #[test]
     fn doors_and_surfaces() {
         let parts = build(&[]);
+        println!(
+            "{} draws, {} triangles",
+            parts.len(),
+            parts
+                .iter()
+                .map(|p| p.mesh.indices.len() / 3)
+                .sum::<usize>()
+        );
         for p in &parts {
             assert_eq!(p.mesh.validate(), Ok(()), "{}", p.id);
         }

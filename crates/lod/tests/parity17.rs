@@ -77,7 +77,13 @@ fn parity17() {
     }
     assert!(remaining.is_empty());
     assert_eq!(reduced, [95, 147]);
-    let dest = root.join("第十七阶段验收/parity17");
+    let dest = root.join(if std::env::var("NG_QA_PHASE").as_deref() == Ok("20") {
+        "第二十阶段验收/parity17"
+    } else if std::env::var("NG_QA_PHASE").as_deref() == Ok("19") {
+        "第十九阶段验收/parity17"
+    } else {
+        "第十七阶段验收/parity17"
+    });
     std::fs::create_dir_all(&dest).unwrap();
     std::fs::File::create(dest.join("native.csv"))
         .unwrap()

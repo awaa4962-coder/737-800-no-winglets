@@ -9,6 +9,7 @@ pub enum Finish {
     Anodized,
     Braid,
     Canvas,
+    Streamer,
     Foil,
     Ribbed,
     Conduit,
@@ -42,7 +43,7 @@ impl Finish {
                     152. + r * 43.,
                 ]
             }
-            Self::Braid | Self::Canvas => {
+            Self::Braid | Self::Canvas | Self::Streamer => {
                 let wire = self == Self::Braid;
                 let (a, b) = if wire {
                     (u * 6. + v * 5., u * 6. - v * 5.)
@@ -122,9 +123,40 @@ impl Finish {
     }
 }
 
+fn streamer(cloth: &[u8]) -> Vec<u8> {
+    const TEXT: &[u8] = b"REMOVE BEFORE FLIGHT";
+    let mut ink = Vec::with_capacity(512 * 96 * 4);
+    for y in 0..96 {
+        for x in 0..512 {
+            let l = cloth[((x % 128) + 128 * y) * 4] as u16;
+            let letter = (16..496).contains(&x)
+                && (20..76).contains(&y)
+                && geometry::glyph(TEXT[(x - 16) / 24])
+                    .get(((x - 16) % 24) / 4)
+                    .is_some_and(|b| b & (1 << ((75 - y) / 8)) != 0);
+            let rgb = if letter {
+                [255, 255, 244]
+            } else {
+                [222, 37, 42]
+            };
+            ink.extend(rgb.map(|v: u16| (v * l / 255) as u8));
+            ink.push(255);
+        }
+    }
+    ink
+}
 #[derive(Default)]
-pub struct FinishLibrary(BTreeMap<Finish, (TextureId, TextureId)>);
+pub struct FinishLibrary(BTreeMap<Finish, (TextureId, TextureId)>, bool);
 impl FinishLibrary {
+    pub fn set_extreme(&mut self, enabled: bool, renderer: &mut Renderer) {
+        if self.1 != enabled {
+            self.1 = enabled;
+            for &(albedo, detail) in self.0.values() {
+                renderer.set_texture_filter(albedo, if enabled { 16 } else { 4 });
+                renderer.set_texture_filter(detail, if enabled { 16 } else { 2 });
+            }
+        }
+    }
     pub fn apply(
         &mut self,
         style: Finish,
@@ -137,13 +169,25 @@ impl FinishLibrary {
                 let (color, packed) = style.pixels();
                 let opts = TextureOptions {
                     repeat: true,
-                    anisotropy: 4,
+                    anisotropy: if self.1 { 16 } else { 4 },
                     ..TextureOptions::default()
                 };
-                let base = renderer.upload_rgba(128, 128, &color, opts)?;
+                let base = if style == Finish::Streamer {
+                    renderer.upload_rgba(
+                        512,
+                        96,
+                        &streamer(&color),
+                        TextureOptions {
+                            repeat: false,
+                            ..opts
+                        },
+                    )?
+                } else {
+                    renderer.upload_rgba(128, 128, &color, opts)?
+                };
                 let options = TextureOptions {
                     srgb: false,
-                    anisotropy: 2,
+                    anisotropy: if self.1 { 16 } else { 2 },
                     ..opts
                 };
                 match renderer.upload_rgba(128, 128, &packed, options) {
@@ -156,6 +200,13 @@ impl FinishLibrary {
             }
         };
         m.albedo = Some(pair.0);
+        // Height is in world metres, not in the inch-based modelling frame.
+        m.bump_scale = match style {
+            Finish::Brushed | Finish::Anodized => 0.000035,
+            Finish::Cast | Finish::Primer | Finish::Canvas | Finish::Streamer => 0.00008,
+            Finish::Foil | Finish::Ribbed => 0.00032,
+            _ => 0.00016,
+        };
         m.bump_map = Some(pair.1);
         m.roughness_map = Some(pair.1);
         Ok(())

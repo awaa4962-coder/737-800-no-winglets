@@ -10,6 +10,7 @@ pub fn context_lost() {
         r.last = None;
         r.draws.clear();
         r.settle = Default::default();
+        r.finish = Default::default();
         r.flow_key = None;
         r.streams = None;
         r.camera.gesture(9, 0., 0., 0., 0.);
@@ -20,7 +21,6 @@ pub fn context_lost() {
             // Fresh queue generation rejects replies from the retired worker.
             r.detail = Default::default();
             r.models.retain(|m| m.group != Group::Hangar);
-            r.finish = Default::default();
             r.stencil = None;
             r.outline = Default::default();
         }
@@ -31,6 +31,7 @@ impl Runtime {
     fn recover(&mut self) -> Result<(), String> {
         let r = &mut self.renderer;
         r.restore()?;
+        self.finish.set_extreme(self.supersampled.is_some(), r);
         #[cfg(feature = "aircraft")]
         {
             let livery = self.atlas.current();
@@ -39,6 +40,7 @@ impl Runtime {
             self.atlas.dispose(r);
             self.atlas.init_profile(r, airframe::height)?;
             self.atlas.set(livery, r);
+            self.atlas.set_extreme(self.supersampled.is_some(), r);
             r.prepare_wing()?;
             self.wing =
                 r.upload_rgba(768, 224, &airframe::engravings::atlas(), Default::default())?;
@@ -49,8 +51,18 @@ impl Runtime {
             self.stand.restore(r)?;
         }
         for m in &mut self.models {
+            #[cfg(feature = "aircraft")]
+            let shade = if matches!(m.group, Group::Interior(_)) {
+                contact::Occlusion::build(&m.parts)
+            } else {
+                None
+            };
             for (p, d) in m.parts.iter_mut().zip(&mut m.template) {
-                d.mesh = r.upload(&p.mesh)?;
+                #[cfg(feature = "aircraft")]
+                let tint = shade.as_ref().map_or_else(Vec::new, |a| a.colors(p));
+                #[cfg(not(feature = "aircraft"))]
+                let tint = Vec::new();
+                d.mesh = r.upload_streams(&p.mesh, &tint, &[], gfx::Primitive::Triangles, false)?;
                 d.shadow_mesh = None;
                 // Rebuild latched groups from their neutral pose even if
                 // context loss interrupted reverse thrust. The first paint

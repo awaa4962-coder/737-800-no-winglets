@@ -7,7 +7,7 @@ const {createHash}=require('node:crypto'),{gunzipSync}=require('node:zlib');
 const {pathToFileURL}=require('node:url'),delay=require('node:timers/promises').setTimeout;
 const assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..'),dir=path.join(root,'target','candidate');
-const out=path.join(root,'第十七阶段验收');
+const out=path.join(root,process.env.NG_QA_PHASE==='21'?'第二十一阶段验收':process.env.NG_QA_PHASE==='20'?'第二十阶段验收':process.env.NG_QA_PHASE==='19'?'第十九阶段验收':process.env.NG_QA_PHASE==='18'?'第十八阶段验收':'第十七阶段验收');
 let images;
 const read=name=>fs.readFileSync(path.join(dir,name));
 const releaseId=read('release-id.txt').toString().trim();
@@ -141,6 +141,10 @@ async function page(i,local,suite){
     const deadline=Date.now()+20000;
     while(Date.now()<deadline&&!(await evaluate("document.getElementById('load')?.hidden"))){await delay(150);}
     const state=stat.initial=await evaluate("({ready:!!document.querySelector('#load[hidden]'),error:document.querySelector('.webgl-unavailable:not([hidden])')?.textContent??'',width:document.documentElement.scrollWidth,canvas:[model.width,model.height],duplicates:[...document.querySelectorAll('[id]')].filter(e=>document.getElementById(e.id)!==e).map(e=>e.id)})");
+    if(i===0){
+      assert.ok(await evaluate("!!document.querySelector('#workbench > .bench-head + .bench-scroll')"),
+                'scrollable controls must be outside the heading after UI expansion');
+    }
     assert.ok(state.ready);assert.equal(state.error,'');assert.deepEqual(state.duplicates,[]);assert.ok(state.canvas.every(x=>x>10));assert.ok(state.width<=(suite?1152:391),'page overflows viewport');
     if(suite)await suite.inspect({call,evaluate,shot,stat,index:i});
     else if(!local){
@@ -160,7 +164,7 @@ async function page(i,local,suite){
         await resize(768,1024,true);await shot('airframe-tablet');
         await resize(1280,800,false);
         stat.dom=await evaluate("({apron:!!document.getElementById('apron-workbench'),terms:document.querySelectorAll('[data-inspect]').length,doors:document.querySelectorAll('[data-panel-toggle]').length,views:document.querySelectorAll('[data-photo]').length})");
-        assert.ok(stat.dom.apron&&stat.dom.terms>=78&&stat.dom.doors>=23&&stat.dom.views>=33);
+        assert.ok(stat.dom.apron&&stat.dom.terms>=78&&stat.dom.doors===82&&stat.dom.views>=33);
         await evaluate("document.querySelector('[data-environment=hangar]').click()");
         await delay(1200);await shot('hangar-web');
         await evaluate("document.querySelector('[data-environment=apron]').click()");
@@ -200,7 +204,7 @@ async function main(suite){
   assert.equal(read('release-id.txt').toString().trim(),releaseId,'candidate changed while testing');
 }
 async function run(suite){
-  const name=suite?.name==='cut17'?'cut17':suite?'behavior17':'server17';
+  const name=suite?.name==='access21'?'access21':suite?.name==='openings18'?'openings18':suite?.name==='cut17'?'cut17':suite?'behavior17':'server17';
   images=path.join(out,name);fs.mkdirSync(images,{recursive:true});
   await main(suite).catch(e=>report.errors.push(String(e.message))).finally(async()=>{
   if(socket?.readyState===1){await send('Browser.close').catch(()=>{});socket.close();}else child?.kill();

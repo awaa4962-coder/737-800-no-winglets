@@ -293,6 +293,13 @@ impl Renderer {
         self.uploaded(result?);
         Ok(())
     }
+    pub fn set_texture_filter(&mut self, id: TextureId, level: u32) {
+        if let Some(tex) = self.textures.get(&id) {
+            active_texture(TEX0);
+            bind_texture(TEX, tex.handle);
+            anisotropy(TEX, level);
+        }
+    }
     pub fn remove_texture(&mut self, id: TextureId) {
         if let Some(t) = self.textures.remove(&id) {
             self.pending.texture_bytes -= t.bytes;
@@ -304,21 +311,33 @@ impl Renderer {
         }
         Ok(())
     }
+    /// A quality change retires both maps, including the inactive movement
+    /// pass. Switching back therefore never retains the 4K depth texture.
+    pub fn reset_shadows(&mut self) {
+        self.last_shadow = None;
+        self.full = None;
+        self.preview = None;
+    }
     fn map(&self, mode: Shadow) -> &ShadowMap {
         match mode {
             Shadow::Off => &self.scratch,
-            Shadow::Preview => self.preview.as_ref().unwrap(),
-            Shadow::Full => self.full.as_ref().unwrap(),
+            Shadow::Preview | Shadow::ExtremePreview => self.preview.as_ref().unwrap(),
+            Shadow::Full | Shadow::Extreme => self.full.as_ref().unwrap(),
         }
     }
     fn prepare(&mut self, frame: &Frame, draws: &[Draw]) -> Result<(), String> {
         let map = match frame.shadow {
-            Shadow::Full => Some(&mut self.full),
-            Shadow::Preview => Some(&mut self.preview),
+            Shadow::Full | Shadow::Extreme => Some(&mut self.full),
+            Shadow::Preview | Shadow::ExtremePreview => Some(&mut self.preview),
             Shadow::Off => None,
         };
         if let Some(slot) = map {
-            if slot.is_none() {
+            if slot
+                .as_ref()
+                .is_none_or(|m| m.depth.width != frame.shadow.size())
+            {
+                self.last_shadow = None;
+                *slot = None;
                 *slot = Some(ShadowMap::new(frame.shadow.size())?);
             }
         }

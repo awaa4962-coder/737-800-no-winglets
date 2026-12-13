@@ -55,6 +55,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bay-app"
+version = "0.1.0"
+dependencies = [
+ "service",
+]
+
+[[package]]
 name = "cabin"
 version = "0.1.0"
 dependencies = [
@@ -145,7 +152,9 @@ dependencies = [
 name = "paint"
 version = "0.1.0"
 dependencies = [
+ "airframe",
  "contracts",
+ "geometry",
  "gfx",
  "host",
 ]
@@ -181,6 +190,7 @@ dependencies = [
  "airframe",
  "contracts",
  "geometry",
+ "powerplant",
 ]
 
 [[package]]

@@ -134,7 +134,11 @@ fn cut(mesh: &mut MeshData, path: &[Point], sign: f64) {
                     };
                     mesh.positions.push(linear(&mesh.positions));
                     mesh.normals.push(linear(&mesh.normals));
-                    mesh.uvs.push([0.; 2]);
+                    // Clipping can split an exterior triangle below the
+                    // blending region. Its paint coordinates must be valid
+                    // even if the window seat never displaces this vertex.
+                    let [x, y, _] = at(mesh, id);
+                    mesh.uvs.push(uv(x, y).map(|f| f as f32));
                     next.push(id);
                     outside.push(id);
                 }
@@ -148,7 +152,6 @@ fn cut(mesh: &mut MeshData, path: &[Point], sign: f64) {
     }
 }
 fn blend(p: &[Vec<Point>; 3], m: &mut MeshData, s: f64) {
-    let old = m.positions.len();
     for path in p {
         cut(m, path, s);
     }
@@ -177,7 +180,7 @@ fn blend(p: &[Vec<Point>; 3], m: &mut MeshData, s: f64) {
             n = add(n, scale(normal(k, s), wt * fade));
             weight += wt;
         }
-        if weight > 1. || i >= old {
+        if weight > 1. {
             let y = y + fade * dy / weight;
             a[1] = ((y - 694.75) * INCH) as f32;
             m.normals[i] = unit(n).map(|f| f as f32);
@@ -220,6 +223,32 @@ pub(super) fn mount(parts: &mut Vec<Part>, s: f64) {
     parts.push(
         Part::new(format!("windscreen-seal/{hand}"), frame.finish(), 0x52595c).finish(0.49, 0.27),
     );
+}
+
+pub(super) fn fasteners(b: &mut Builder, s: f64) {
+    for (i, path) in windows().iter().enumerate() {
+        let n = normal(i, s);
+        for (a, c) in edges(path) {
+            let mirror = |[x, y, z]: Point| [x, y, z * s];
+            let (a, c) = (mirror(a), mirror(c));
+            let count = (geometry::length(sub(c, a)) / 1.55).floor() as usize;
+            let u = unit(sub(c, a));
+            let v = cross(n, u);
+            for j in 0..count {
+                let p = toward(a, c, (j as f64 + 0.5) / count as f64);
+                let rim = |k| {
+                    let (sin, cos) = (k as f64 * PI / 3.).sin_cos();
+                    add(
+                        add(p, scale(n, 0.6)),
+                        add(scale(u, 0.15 * cos), scale(v, 0.15 * sin)),
+                    )
+                };
+                for k in 0..6 {
+                    b.triangle(add(p, scale(n, 0.73)), rim(k), rim(k + 1));
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn wiper(b: &mut Builder, s: f64) {
@@ -290,16 +319,6 @@ pub fn interior() -> Vec<Part> {
     let panes = windows();
     for sign in [1., -1.] {
         let inner = |k, [x, y, z]: Point| add([x, y, z * sign], scale(normal(k, sign), -0.55));
-        let lower = |z: f64| {
-            let t = (z / 33.2).powi(2);
-            let y = 846.6 - 1.15 * ((z - 1.7) / 29.65);
-            vec![
-                inner(0, [y - 854.9 + 0.57 * (z - 2.), y, z]),
-                [-3. + 13. * t, 844.45 - 3.4 * t, sign * z],
-                [7. + 12. * t, 842.7 - 3.4 * t, sign * z],
-            ]
-        };
-        strip(&mut grip, (0..=18).map(|i| lower(i as f64 * 1.75)));
         let corners = |k: usize, i: usize| inner(k, panes[k][i]);
         for (k, path) in panes.iter().enumerate() {
             let c = scale(
@@ -369,8 +388,11 @@ pub fn interior() -> Vec<Part> {
                 if upper {
                     let z = q * 33.2;
                     let y = 844.8 - 3.4 * t;
+                    // One continuous ledge from the inside of the windshield
+                    // seal to the rolled glare shield, with no overlapping lip.
+                    let sill = 846.6 - 1.15 * (z.abs() - 1.7) / 29.65;
                     vec![
-                        [-5. + 14. * t, y - 0.9, z],
+                        [sill - 854.5 + 0.57 * (z.abs() - 2.), sill - 0.36, z],
                         [-3. + 13. * t, y, z],
                         [12. + 6. * t, y - 0.4, z],
                         [15. + 6. * t, y - 1.1, z],
@@ -710,6 +732,21 @@ mod tests {
         for s in [1., -1.] {
             hull(&mut front, s, &[]);
             mount(&mut front, s);
+            let body = &front
+                .iter()
+                .find(|p| p.id == if s > 0. { "body/l" } else { "body/r" })
+                .unwrap()
+                .mesh;
+            for &id in &body.indices {
+                let [x, y, _] = station(body.positions[id as usize].map(f64::from));
+                let expected = uv(x, y);
+                for (a, b) in body.uvs[id as usize].into_iter().zip(expected) {
+                    assert!(
+                        (a as f64 - b).abs() < 1e-6,
+                        "unmapped windshield cut at ({x}, {y})"
+                    );
+                }
+            }
             let glass = &front[front.len() - 2].mesh;
             assert_eq!(glass.indices.len(), 3 * 16 * 3);
             assert!(glass

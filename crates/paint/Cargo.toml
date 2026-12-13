@@ -10,5 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 contracts.workspace = true
+airframe.workspace = true
 gfx.workspace = true
+geometry.workspace = true
 host.workspace = true

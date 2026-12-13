@@ -1,6 +1,7 @@
 in vec4 tint;
 in vec3 n;
 in vec2 inkUv;
+in vec3 shopSpace;
 out vec4 outColor;
 uniform mat4 lampView;
 uniform vec3 eye;
@@ -71,6 +72,69 @@ float specular(float r,float nv,float nl,float nh){
 }
 float fifth(float x){ float q=x*x; return q*q*x; }
 
+// Finish coordinates belong to the part before hinge, translation or explosion.
+// Millimetre-sized features fade at their Nyquist limit, including at grazing angles.
+float stipple(vec3 v) {
+    vec3 t=fract(v*vec3(.1031,.1030,.0973));
+    t+=dot(t,t.yzx+33.33);
+    return fract((t.x+t.y)*t.z)-.5;
+}
+float grain(vec3 q){
+    vec3 i=floor(q),f=fract(q);
+    f=f*f*(3.-2.*f);
+    const vec2 o=vec2(0.,1.);
+    return mix(mix(mix(stipple(i),stipple(i+o.yxx),f.x),
+                   mix(stipple(i+o.xyx),stipple(i+o.yyx),f.x),f.y),
+               mix(mix(stipple(i+o.xxy),stipple(i+o.yxy),f.x),
+                   mix(stipple(i+o.xyy),stipple(i+o.yyy),f.x),f.y),f.z);
+}
+void shopFinish(inout vec3 rgb, inout float rough, inout vec3 normal){
+    vec3 mm=shopSpace*1000.;
+    vec3 u=dFdx(mm), v=dFdy(mm);
+    float footprint=max(length(u),length(v));
+    float mid=1.-smoothstep(1.3,6.,footprint);
+    float fine=1.-smoothstep(.33,1.38,footprint);
+    float textureHeight=0.;
+    if(mode==8){
+        // Waxy primer: slow amber drift, spray mottling and narrow vertical
+        // streaks. Object coordinates keep the finish continuous across seams.
+        float stain=grain(mm*vec3(.018,.005,.018))+.45*grain(mm*.054)*mid;
+        float dust=grain(mm*.38)*fine;
+        float fade=smoothstep(1.2,2.84,shopSpace.y);
+        rgb*=mix(vec3(.81,.71,.59),vec3(1.13,1.05,.86),fade)
+             * (1.+vec3(.22,.39,.55)*stain+.15*dust);
+        rough+=.11*stain+.08*dust;
+        textureHeight=.14*dust+.17*stain;
+    }else if(mode==5){
+        // Metal grain interrupted by wider streaks of passivation.
+        float satin=grain(mm*vec3(.047,.88,.81))*fine+
+                    grain(mm*vec3(.029,.25,.24))*.63*mid;
+        rough=clamp(rough+.18*satin,.14,.7);
+        rgb*=1.+.19*satin;
+        textureHeight=.061*satin;
+    }else if(mode==6){
+        vec3 thread=sin(mm*vec3(3.9,4.3,3.7));
+        float weave=dot(thread,thread.yzx)*.38*fine+grain(mm*.28)*mid;
+        rgb*=1.+.26*weave;
+        textureHeight=.15*weave;
+    }else if(mode==7){
+        float foil=grain(mm*.095)+.45*grain(mm*.32)*mid;
+        rgb*=1.+.22*foil;
+        rough+=.14*foil;
+        textureHeight=.85*foil*mid;
+    }else{
+        float finishNoise=grain(mm*.76)*fine+.35*grain(mm*.22)*mid;
+        rgb*=1.+.073*finishNoise;
+        rough+=.09*finishNoise;
+        textureHeight=.085*finishNoise;
+    }
+    vec3 a=dFdx(p)*1000.,b=dFdy(p)*1000.;
+    vec3 dr=cross(b,normal),ds=cross(normal,a);
+    float det=dot(a,dr);
+    vec3 slope=dr*dFdx(textureHeight)+ds*dFdy(textureHeight);
+    normal=normalize(normal-sign(det)*slope/max(abs(det),1e-6));
+}
+
 void main(){
 #ifndef OPAQUE
     if(isClipped()) discard;
@@ -112,8 +176,14 @@ void main(){
 #ifndef OPAQUE
     if(base.a<cutoff)discard;
 #endif
+#ifdef WING
+    // The decal is an alpha-tested cutout over opaque metal. Never let
+    // partially covered mip texels open holes into the page background.
+    base.a=1.;
+#endif
     vec3 V=normalize(eye-p);
     vec3 N=normalize(n)*(gl_FrontFacing?1.:-1.);
+    if(mode>=4) shopFinish(base.rgb,rough,N);
     float sun=visibility(N);
     if(mode==2){
         outColor=vec4(display(base.rgb),base.a*(1.-sun));return;
@@ -169,6 +239,11 @@ void main(){
             if(coat>0.)response+=coat*(.04+.96*f)*specular(max(finish.w,.0525),nv,nl,nh);
         }
         result+=energy[i]*nl*response*(i==0?sun:1.);
+    }
+    if(mode>=4){
+        // Subtle diffuse bounce from the opening, including shaded inner faces.
+        float edge=1.-smoothstep(.03,.42,nv);
+        result=result*(.91-.13*edge)+diffuse*vec3(.078,.069,.058)*nv;
     }
     result+=emission;
     if(detail.z>0.) result=mix(result,vec3(.78,.42,.10),detail.z*(.065+.29*pow(1.-nv,2.5)));

@@ -26,6 +26,7 @@ rustup target add wasm32-unknown-unknown
 cargo test --workspace --locked
 cargo test --locked --manifest-path qa/inspection/Cargo.toml
 cargo xtask check-wasm
+npm ci --prefix xtask --ignore-scripts
 cargo xtask build --release --web --offline --source
 cargo xtask audit --artifacts --privacy --licenses --runtime
 python -m http.server 8000 --bind 127.0.0.1 --directory target/candidate/dist-web

@@ -13,7 +13,7 @@ fn spin(p: Point, axis: Point, angle: f64) -> Point {
         scale(axis, dot(axis, p) * (1. - c)),
     )
 }
-fn pivot(origin: Point, axis: Point, angle: f64) -> Mat4 {
+pub(super) fn pivot(origin: Point, axis: Point, angle: f64) -> Mat4 {
     let mut m = IDENTITY;
     for i in 0..3 {
         let mut e = [0.; 3];
@@ -170,11 +170,14 @@ fn cascade(side: Side, s: f64, a: f64, f: f64) -> Point {
 /// The visible liner is the set of blocker panels, not an opaque sleeve
 /// covering them. Two streamed banks keep their original element buffers.
 pub(super) fn hardware(out: &mut Vec<Part>, side: Side, detail: bool) {
-    let mut lattice = Builder::new();
-    let mut frame = Builder::new();
-    let mut apron = Builder::new();
     let doors = BLOCKERS.with(|all| all[(side == Side::Right) as usize]);
-    for (a, b) in BANKS {
+    // The cascade pack stays fixed during a reverse stroke, but each bank
+    // swings with its own C-duct when opened for maintenance.
+    for (bank, (a, b)) in BANKS.into_iter().enumerate() {
+        let lat = if bank == 0 { 1 } else { -1 };
+        let mut lattice = Builder::new();
+        let mut frame = Builder::new();
+        let mut apron = Builder::new();
         let start = if a > 0. { a + 0.045 } else { a };
         let end = if b < PI { b - 0.045 } else { b };
         for j in 0..6 {
@@ -210,58 +213,82 @@ pub(super) fn hardware(out: &mut Vec<Part>, side: Side, detail: bool) {
                 );
             }
         }
-    }
-    for (i, d) in doors.iter().enumerate() {
-        grid(&mut apron, 1, 12, true, false, |k, t| {
-            let a = mix(d.start, d.end, t);
-            if k == 0 {
-                duct(side, 544., 1., a)
-            } else {
-                sub(d.edge(a), [0.06 * INCH, 0., 0.])
+        for (i, &d) in doors.iter().enumerate().skip(bank * 5).take(5) {
+            grid(&mut apron, 1, 12, true, false, |k, t| {
+                let a = mix(d.start, d.end, t);
+                if k == 0 {
+                    duct(side, 544., 1., a)
+                } else {
+                    sub(d.edge(a), [0.06 * INCH, 0., 0.])
+                }
+            });
+            for a in [d.start, d.end] {
+                apron.triangle(d.edge(a), duct(side, 561., 1., a), d.tip(side, a));
             }
-        });
-        for a in [d.start, d.end] {
-            apron.triangle(d.edge(a), duct(side, 561., 1., a), d.tip(side, a));
+            let mut panel = Builder::new();
+            grid(&mut panel, 1, 12, true, false, |k, t| {
+                let a = mix(d.start, d.end, t);
+                if k == 0 {
+                    d.edge(a)
+                } else {
+                    d.tip(side, a)
+                }
+            });
+            let mut link = Builder::new();
+            link.cylinder(d.anchor, add(d.hinge, d.arm), 0.42 * INCH, 9);
+            push(
+                out,
+                &format!("casing/blocker/{i}"),
+                panel,
+                0x68716e,
+                0.51,
+                0.42,
+            );
+            push(out, &format!("casing/link/{i}"), link, 0xa5afac, 0.51, 0.42);
         }
-        let mut panel = Builder::new();
-        grid(&mut panel, 1, 12, true, false, |k, t| {
-            let a = mix(d.start, d.end, t);
-            if k == 0 {
-                d.edge(a)
-            } else {
-                d.tip(side, a)
-            }
-        });
-        let mut link = Builder::new();
-        link.cylinder(d.anchor, add(d.hinge, d.arm), 0.42 * INCH, 9);
         push(
             out,
-            &format!("casing/blocker/{i}"),
-            panel,
+            &format!("casing/cascade/{lat}"),
+            lattice,
+            0x555e61,
+            0.51,
+            0.42,
+        );
+        push(
+            out,
+            &format!("casing/cascade-ribs/{lat}"),
+            frame,
+            0x899497,
+            0.51,
+            0.42,
+        );
+        push(
+            out,
+            &format!("reverse/hinge-carrier/{lat}"),
+            apron,
             0x68716e,
             0.51,
             0.42,
         );
-        push(out, &format!("casing/link/{i}"), link, 0xa5afac, 0.51, 0.42);
     }
-    push(out, "casing/cascade", lattice, 0x555e61, 0.51, 0.42);
-    push(out, "casing/cascade-ribs", frame, 0x899497, 0.51, 0.42);
-    push(out, "reverse/hinge-carrier", apron, 0x68716e, 0.51, 0.42);
 }
-pub(crate) fn cowl_pose(side: Side, lateral: f64, core: bool, p: f64) -> Mat4 {
-    let outermost = side.sign() == lateral;
-    let (fore, aft, travel) = if core {
+/// The hinge pins in the inspection model must be collinear with the
+/// kinematic pivot, even on the tapered and swept aft section.
+pub(super) fn cowl_axis(side: Side, lateral: f64, core: bool) -> (Point, Point) {
+    if core {
         let a = if lateral > 0. { PI / 3. } else { 2. * PI / 3. };
+        // The hinge barrel sits above the crown on clevises. An axis
+        // drawn through the sloped skin buries the torque box in the
+        // forward fan frame half way through its outward swing.
         (
             add(
                 outer(side, 544., a),
-                scale([0., -2.65, lateral * 3.6], INCH),
+                scale([0., 1.70, lateral * 0.6], INCH),
             ),
             add(
                 outer(side, 609.3, a),
-                scale([0., -2.65, -lateral * 0.4], INCH),
+                scale([0., 1.40, lateral * 0.6], INCH),
             ),
-            if outermost { 66. } else { 54. },
         )
     } else {
         let shoulder = 68f64.to_radians() - 0.0015;
@@ -270,17 +297,31 @@ pub(crate) fn cowl_pose(side: Side, lateral: f64, core: bool, p: f64) -> Mat4 {
         } else {
             PI - shoulder
         };
-        let lift = polar(0., 0.95 * INCH, a);
+        // Allow for the local crown bulge near the two centre trunnions.
+        let lift = polar(0., 1.35 * INCH, a);
         (
             add(outer(side, 493.07, a), lift),
             add(outer(side, 543.93, a), lift),
-            if outermost { 67. } else { 54. },
         )
+    }
+}
+pub(crate) fn cowl_pose(side: Side, lateral: f64, core: bool, p: f64) -> Mat4 {
+    let (fore, aft) = cowl_axis(side, lateral, core);
+    let travel: f64 = if side.sign() != lateral {
+        54.
+    } else if core {
+        66.
+    } else {
+        67.
     };
+    // As the latch handles break over, the leaf first eases clear of the
+    // compression seal. Keep a continuous slope when the hydraulic lift takes over.
+    let t = p.clamp(0., 1.);
+    let lift = t * (1. - 0.65 * (1. - t).powi(8));
     pivot(
         fore,
         unit(sub(aft, fore)),
-        -lateral * travel * PI / 180. * p.clamp(0., 1.),
+        -lateral * travel.to_radians() * lift,
     )
 }
 /// Apply poses in engine-local space. The higher-level mechanism arbiter
@@ -301,7 +342,7 @@ pub fn actuate(parts: &mut [Part], side: Side, fan_open: f64, core_open: f64, re
         let side_idx = id.ends_with("/-1") as usize;
         if id.starts_with("casing/fan-cowl/") {
             part.model = fan[side_idx]
-        } else if id.starts_with("casing/inner-fixed/") {
+        } else if id.starts_with("casing/inner-fixed/") || id.starts_with("casing/cascade") {
             part.model = core[side_idx]
         } else if id.starts_with("reverse/") {
             part.model = if core_open > 0. {

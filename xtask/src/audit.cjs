@@ -36,7 +36,11 @@ for(const [route,name,key,max] of [['index.html','737-800 三维研习室.html',
  assert.equal(manifest.format,2);
  assert(local.length<=max);
  assert(remote.length+catalog.length+manifest.packs[key].bytes<=512000);
- assert(remote.includes(hash(catalog)));
+ // Check the actual minified code and its pinned manifest, including
+ // the gzip-packed web module as well as its plain outer bootstrap.
+ const bridge=remote.toString().match(/Uint8Array\.from\(atob\("([A-Za-z0-9+/=]+)"\)/);
+ const unpacked=bridge?require('node:zlib').gunzipSync(Buffer.from(bridge[1],'base64')).toString():remote.toString();
+ assert(unpacked.includes(hash(catalog)));
  const html=local.toString('utf8');
  const embedded=id=>html.split('id="'+id+'">')[1].split('</script>')[0];
  const meta=embedded('embedded-manifest'),data=JSON.parse(embedded('embedded-packs'));
@@ -54,7 +58,11 @@ for(const [route,name,key,max] of [['index.html','737-800 三维研习室.html',
    assert.equal(plain.length,item.uncompressedBytes);
    if(item.mime==='application/wasm')assert(WebAssembly.validate(plain));
  }
- for(const code of [remote.toString(),html]){
+ if(bridge){
+   const offlineCode=html.split('<script>\n(()=>{\n').at(-1).split('\n})();\n</script>')[0];
+   assert.equal(hash(unpacked.replace(hash(catalog),'@')),hash(offlineCode.replace(hash(meta),'@')));
+ }
+ for(const code of [remote.toString()+'\n'+unpacked,html]){
    assert(!/THREE\.|three\.module|OrbitControls|drawing\.png|loadDrawing|cad\.views|new Function\s*\(|\beval\s*\(/.test(code));
    assert(!/<script\b[^>]*\bsrc=|<link\b[^>]*\bhref=["']https?:/i.test(code));
    assert(code.includes('WebAssembly.instantiate'));
